@@ -10,6 +10,10 @@
 #ifndef LDPC_HH
 #define LDPC_HH
 
+#include <memory>
+
+using LDPCDecoderHandle = std::unique_ptr<void, void (*)(void*)>;
+
 struct LDPCInterface {
     virtual LDPCInterface* clone() = 0;
     virtual int code_len() = 0;
