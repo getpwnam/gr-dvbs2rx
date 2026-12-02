@@ -211,18 +211,16 @@ void symbol_sync_cc_impl::set_pi_constants(float loop_bw, float damping_factor)
 /*
  * The private constructor
  */
-static double checked_samples_per_symbol(float sps,
-                                         int rrc_delay,
-                                         int n_subfilt,
-                                         double input_delay)
+static double
+checked_samples_per_symbol(float sps, int rrc_delay, int n_subfilt, double input_delay)
 {
     // Validate before integer conversion or allocation of the RRC bank.
     if (!std::isfinite(sps) || sps < 2.0 || rrc_delay <= 0 || n_subfilt <= 0 ||
         !std::isfinite(input_delay) || input_delay < 0 ||
         2.0 * n_subfilt * sps * rrc_delay + 1 >=
             static_cast<double>(std::numeric_limits<int>::max())) {
-        throw std::invalid_argument(
-            "sps must be finite and >= 2 with representable RRC geometry and a finite nonnegative input delay");
+        throw std::invalid_argument("sps must be finite and >= 2 with representable RRC "
+                                    "geometry and a finite nonnegative input delay");
     }
     return sps;
 }

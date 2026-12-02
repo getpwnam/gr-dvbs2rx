@@ -146,37 +146,47 @@ class qa_plsync_cc(gr_unittest.TestCase):
                 for batch in (13, 4096):
                     with self.subTest(sps=sps, method=method, batch=batch):
                         self.tb = gr.top_block()
-                        self._set_up_flowgraph(
-                            samples, sps, damping=0, source_coords=True,
-                            interp_method=method)
+                        self._set_up_flowgraph(samples,
+                                               sps,
+                                               damping=0,
+                                               source_coords=True,
+                                               interp_method=method)
                         self.tb.run(batch)
                         coords = np.asarray(self.coord_sink.values)
                         self.assertGreater(len(coords), 100)
-                        expected = (int(sps) - delay +
-                                    np.arange(len(coords)) * float(np.float32(sps)))
-                        np.testing.assert_allclose(coords, expected, atol=1e-9,
+                        expected = (
+                            int(sps) - delay +
+                            np.arange(len(coords)) * float(np.float32(sps)))
+                        np.testing.assert_allclose(coords,
+                                                   expected,
+                                                   atol=1e-9,
                                                    rtol=0)
-                        np.testing.assert_allclose(self.sink.data(), coords,
-                                                   atol=1e-4, rtol=0)
+                        np.testing.assert_allclose(self.sink.data(),
+                                                   coords,
+                                                   atol=1e-4,
+                                                   rtol=0)
 
     def test_fractional_polyphase_convergence_and_coordinates(self):
         rng = np.random.default_rng(42)
-        symbols = np.exp(1j * (np.pi / 4 + np.pi / 2 *
-                               rng.integers(0, 4, 5000)))
+        symbols = np.exp(1j *
+                         (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, 5000)))
         for up, down, method in ((5, 2, 0), (1536, 575, 0), (3, 1, 0),
-                                  (5, 2, 3), (1536, 575, 3)):
+                                 (5, 2, 3), (1536, 575, 3)):
             with self.subTest(sps=up / down, method=method):
                 tx_delay = 10
-                taps = firdes.root_raised_cosine(
-                    up, up, 1, 0.25, 2 * tx_delay * up + 1)
+                taps = firdes.root_raised_cosine(up, up, 1, 0.25,
+                                                 2 * tx_delay * up + 1)
                 if method == 3:
                     taps = convolve(taps, taps) / up
                     tx_delay *= 2
                 samples = upfirdn(taps, symbols, up=up, down=down)
                 self.tb = gr.top_block()
-                self._set_up_flowgraph(
-                    samples, up / down, loop_bw=0.003, rolloff=0.25,
-                    source_coords=True, interp_method=method)
+                self._set_up_flowgraph(samples,
+                                       up / down,
+                                       loop_bw=0.003,
+                                       rolloff=0.25,
+                                       source_coords=True,
+                                       interp_method=method)
                 self.tb.run(127)
                 coords = np.asarray(self.coord_sink.values)
                 output = np.asarray(self.sink.data())
@@ -184,16 +194,22 @@ class qa_plsync_cc(gr_unittest.TestCase):
                 indices = np.rint(positions).astype(int)
                 settled = (indices >= 2000) & (indices < len(symbols) - 100)
                 self.assertGreater(np.count_nonzero(settled), 2000)
-                np.testing.assert_allclose(
-                    positions[settled], indices[settled], atol=0.04, rtol=0)
+                np.testing.assert_allclose(positions[settled],
+                                           indices[settled],
+                                           atol=0.04,
+                                           rtol=0)
                 self.assertLess(
-                    np.mean(np.abs(output[settled] -
-                                   symbols[indices[settled]]) ** 2), 0.003)
+                    np.mean(
+                        np.abs(output[settled] -
+                               symbols[indices[settled]])**2), 0.003)
 
     def test_fractional_polyphase_tag_coordinates(self):
-        self._set_up_flowgraph(
-            np.zeros(512, dtype=np.complex64), 2.5, damping=0,
-            source_coords=True, interp_method=0, tag_period=7)
+        self._set_up_flowgraph(np.zeros(512, dtype=np.complex64),
+                               2.5,
+                               damping=0,
+                               source_coords=True,
+                               interp_method=0,
+                               tag_period=7)
         self.tb.run(13)
         coords = np.asarray(self.coord_sink.values)
         expected = np.searchsorted(coords, np.arange(0, 512, 7))
@@ -209,14 +225,19 @@ class qa_plsync_cc(gr_unittest.TestCase):
 
     def test_upstream_filter_delay_coordinates(self):
         samples = np.arange(512, dtype=np.complex64)
-        self._set_up_flowgraph(
-            samples, 2.5, damping=0, source_coords=True,
-            interp_method=3, input_delay=14.25)
+        self._set_up_flowgraph(samples,
+                               2.5,
+                               damping=0,
+                               source_coords=True,
+                               interp_method=3,
+                               input_delay=14.25)
         self.tb.run(13)
         coords = np.asarray(self.coord_sink.values)
         self.assertGreater(len(coords), 100)
-        np.testing.assert_allclose(self.sink.data(), coords + 14.25,
-                                   atol=1e-4, rtol=0)
+        np.testing.assert_allclose(self.sink.data(),
+                                   coords + 14.25,
+                                   atol=1e-4,
+                                   rtol=0)
         for invalid in (-1.0, float("nan"), float("inf")):
             with self.subTest(input_delay=invalid):
                 with self.assertRaises((ValueError, RuntimeError)):
