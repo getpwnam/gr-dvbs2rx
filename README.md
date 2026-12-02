@@ -37,6 +37,28 @@ This is a demapper/FEC building block, not a claim that the legacy
 WaveScope supplies its own ordinary-PLHEADER extraction. Other Table 17a
 profiles, VL-SNR framing and Annex E superframes require separate work.
 
+## Adaptive native building blocks
+
+`ldpc_decoder_bb(..., debug_level=0, max_batch_wait_ms=0)` accepts an optional
+ninth argument. Zero preserves full-SIMD batching and the existing partial
+tail handling at actual upstream EOF. Values 1..1000 enable bounded waiting
+for complete partial SIMD batches on a still-open input. The first complete
+frame starts the window; a full SIMD batch is decoded as soon as available.
+Incomplete frames never become output. Waiting retains at most one SIMD
+batch, sleeps between idle checks (at most 10 ms), and remains responsive to
+Stop. Output backpressure, decoding and OS/GNU Radio scheduling can extend the
+wait: this is scheduler-bound latency, **not hard realtime**.
+
+Feedback `simd_size`, PDU length, frame ordinals and reference tags describe
+only actual frames, including failed decoding attempts, never padding lanes.
+The default path and full-batch decoding/padding are unchanged.
+
+`PLFRAME_SOURCE_RANGE` keeps its existing `start`/`end` source coordinates
+and now includes an exact PMT boolean `pilots` from that frame's decoded PLS.
+The associated `XFECFRAME` `(modcod, short)` tag is unchanged. This metadata
+does not relax acquisition, FEC or payload-integrity gates, and these native
+prerequisites alone do not provide adaptive application-level GSE recovery.
+
 ## License
 
 The project is licensed under GPLv3 and was developed primarily for non-commercial research, experimentation, and education. Please feel free to contribute or get in touch to request features or report any problems.

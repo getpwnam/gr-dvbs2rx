@@ -17,6 +17,8 @@
 #include "dvb_t2_tables.hh"
 #include "ldpc_decoder/ldpc.hh"
 #include <gnuradio/dvbs2rx/ldpc_decoder_bb.h>
+#include <chrono>
+#include <vector>
 
 namespace gr {
 namespace dvbs2rx {
@@ -42,6 +44,19 @@ private:
     pmt::pmt_t d_pdu_meta;
     const pmt::pmt_t d_pdu_port_id = pmt::mp("llr_pdu");
     bool d_reference_export = false;
+    const int d_max_batch_wait_ms;
+    int d_pending_frames = 0;
+    std::chrono::steady_clock::time_point d_batch_started;
+    std::vector<unsigned char> d_pending_output;
+    size_t d_pending_offset = 0;
+    pmt::pmt_t d_pending_reference;
+
+    pmt::pmt_t decode_batch(int batch_frames);
+    void pack_batch(unsigned char* out, int batch_frames);
+    int work_bounded_batch(int noutput_items,
+                           int ninput_items,
+                           const int8_t* in,
+                           unsigned char* out);
 
 public:
     ldpc_decoder_bb_impl(dvb_standard_t standard,
@@ -51,7 +66,8 @@ public:
                          dvb_outputmode_t outputmode,
                          dvb_infomode_t infomode,
                          int max_trials,
-                         int debug_level);
+                         int debug_level,
+                         int max_batch_wait_ms);
     ~ldpc_decoder_bb_impl();
 
     void forecast(int noutput_items, gr_vector_int& ninput_items_required);

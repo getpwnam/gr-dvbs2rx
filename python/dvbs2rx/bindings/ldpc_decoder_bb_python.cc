@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(ldpc_decoder_bb.h)                                        */
-/* BINDTOOL_HEADER_FILE_HASH(6cfed9b2bc154836e36652c47abcd567)                     */
+/* BINDTOOL_HEADER_FILE_HASH(d553e8a98eb7b126a830e146b19a7199)                     */
 /***********************************************************************************/
 
 #include <pybind11/complex.h>
@@ -47,6 +47,7 @@ void bind_ldpc_decoder_bb(py::module& m)
              py::arg("infomode"),
              py::arg("max_trials"),
              py::arg("debug_level") = 0,
+             py::arg("max_batch_wait_ms") = 0,
              D(ldpc_decoder_bb, make))
 
         .def("get_average_trials",

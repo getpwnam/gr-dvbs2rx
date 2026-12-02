@@ -1052,6 +1052,10 @@ int plsync_cc_impl::general_work(int noutput_items,
                         pmt::dict_add(range,
                                       pmt::intern("end"),
                                       pmt::from_double(d_next_frame_info.source_sof_idx));
+                    range = pmt::dict_add(
+                        range,
+                        pmt::intern("pilots"),
+                        pmt::from_bool(d_curr_frame_info.pls.has_pilots));
                     add_item_tag(0,
                                  nitems_written(0) + n_produced,
                                  pmt::intern("PLFRAME_SOURCE_RANGE"),

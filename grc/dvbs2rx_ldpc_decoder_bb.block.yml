@@ -35,6 +35,10 @@ parameters:
     label: Debug Level
     dtype: int
     default: 0
+-   id: max_batch_wait_ms
+    label: Maximum batch wait (ms)
+    dtype: int
+    default: 0
 
 inputs:
 -   domain: stream
@@ -59,6 +63,12 @@ templates:
         dvbs2rx.${outputmode},
         dvbs2rx.${infomode},
         ${max_trials},
-        ${debug_level})
+        ${debug_level},
+        ${max_batch_wait_ms})
+
+documentation: |-
+    Maximum batch wait: 0 preserves full-SIMD batching until EOF. Values
+    1..1000 flush complete partial batches on still-open inputs. Timing is
+    scheduler-bound, not hard realtime.
 
 file_format: 1

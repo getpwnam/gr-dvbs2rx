@@ -77,6 +77,9 @@ synchronizer, not necessarily positions in the recording if an upstream
 resampler or source offset was used. A missing source range is `null`,
 never an invented transmitted-frame identity. Acquisition losses emit no
 decoder frame; source ranges and the input corpus annotations reveal gaps.
+The native `PLFRAME_SOURCE_RANGE` dictionary additionally carries a PMT boolean
+`pilots` from the associated frame's decoded PLS; it is not inferred from the
+coordinate span. The existing fixed-profile reference manifest remains unchanged.
 
 Each `batches` entry records `first_frame`, the number of actual SIMD lanes
 (`frames`), decoder `implementation`, `batch_trials` and `batch_converged`.
