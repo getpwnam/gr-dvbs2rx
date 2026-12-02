@@ -18,13 +18,16 @@ typedef SIMD<int8_t, 32> simd_type;
 typedef NormalUpdate<simd_type> update_type;
 typedef OffsetMinSumAlgorithm<simd_type, update_type, FACTOR> algorithm_type;
 
-LDPCDecoder<simd_type, algorithm_type> LdpcDecoder;
+using decoder_type = LDPCDecoder<simd_type, algorithm_type>;
 
-void ldpc_dec_init(LDPCInterface* it) { LdpcDecoder.init(it); }
-
-int ldpc_dec_decode(void* buffer, int8_t* code, int trials)
+LDPCDecoderHandle ldpc_dec_init(LDPCInterface* it)
 {
-    return LdpcDecoder(buffer, code, trials);
+    return make_ldpc_decoder<decoder_type>(it);
+}
+
+int ldpc_dec_decode(void* context, void* buffer, int8_t* code, int trials)
+{
+    return (*static_cast<decoder_type*>(context))(buffer, code, trials);
 }
 
 } // namespace ldpc_avx2

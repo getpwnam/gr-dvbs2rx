@@ -34,23 +34,23 @@ using namespace cpu_features;
 #endif
 
 namespace ldpc_neon {
-void ldpc_dec_init(LDPCInterface* it);
-int ldpc_dec_decode(void* buffer, int8_t* code, int trials);
+LDPCDecoderHandle ldpc_dec_init(LDPCInterface* it);
+int ldpc_dec_decode(void* context, void* buffer, int8_t* code, int trials);
 } // namespace ldpc_neon
 
 namespace ldpc_avx2 {
-void ldpc_dec_init(LDPCInterface* it);
-int ldpc_dec_decode(void* buffer, int8_t* code, int trials);
+LDPCDecoderHandle ldpc_dec_init(LDPCInterface* it);
+int ldpc_dec_decode(void* context, void* buffer, int8_t* code, int trials);
 } // namespace ldpc_avx2
 
 namespace ldpc_sse41 {
-void ldpc_dec_init(LDPCInterface* it);
-int ldpc_dec_decode(void* buffer, int8_t* code, int trials);
+LDPCDecoderHandle ldpc_dec_init(LDPCInterface* it);
+int ldpc_dec_decode(void* context, void* buffer, int8_t* code, int trials);
 } // namespace ldpc_sse41
 
 namespace ldpc_generic {
-void ldpc_dec_init(LDPCInterface* it);
-int ldpc_dec_decode(void* buffer, int8_t* code, int trials);
+LDPCDecoderHandle ldpc_dec_init(LDPCInterface* it);
+int ldpc_dec_decode(void* context, void* buffer, int8_t* code, int trials);
 } // namespace ldpc_generic
 
 namespace gr {
@@ -93,7 +93,8 @@ ldpc_decoder_bb_impl::ldpc_decoder_bb_impl(dvb_standard_t standard,
       d_output_mode(outputmode),
       d_frame_cnt(0),
       d_total_trials(0),
-      d_max_trials(max_trials)
+      d_max_trials(max_trials),
+      d_decoder(nullptr, nullptr)
 {
     fec_info_t fec_info;
     get_fec_info(standard, framesize, rate, fec_info);
@@ -318,11 +319,11 @@ ldpc_decoder_bb_impl::ldpc_decoder_bb_impl(dvb_standard_t standard,
     const bool has_neon = features.neon;
 #endif
     if (has_neon) {
-        ldpc_neon::ldpc_dec_init(d_ldpc);
+        d_decoder = ldpc_neon::ldpc_dec_init(d_ldpc);
         decode = &ldpc_neon::ldpc_dec_decode;
         impl = "neon";
     } else {
-        ldpc_generic::ldpc_dec_init(d_ldpc);
+        d_decoder = ldpc_generic::ldpc_dec_init(d_ldpc);
         decode = &ldpc_generic::ldpc_dec_decode;
     }
 #else
@@ -330,21 +331,21 @@ ldpc_decoder_bb_impl::ldpc_decoder_bb_impl(dvb_standard_t standard,
     const X86Features features = GetX86Info().features;
     d_simd_size = features.avx2 ? 32 : 16;
     if (features.avx2) {
-        ldpc_avx2::ldpc_dec_init(d_ldpc);
+        d_decoder = ldpc_avx2::ldpc_dec_init(d_ldpc);
         decode = &ldpc_avx2::ldpc_dec_decode;
         impl = "avx2";
     } else if (features.sse4_1) {
-        ldpc_sse41::ldpc_dec_init(d_ldpc);
+        d_decoder = ldpc_sse41::ldpc_dec_init(d_ldpc);
         decode = &ldpc_sse41::ldpc_dec_decode;
         impl = "sse4_1";
     } else {
-        ldpc_generic::ldpc_dec_init(d_ldpc);
+        d_decoder = ldpc_generic::ldpc_dec_init(d_ldpc);
         decode = &ldpc_generic::ldpc_dec_decode;
     }
 #else
     // Not ARM, nor x86. Use generic implementation.
     d_simd_size = 16;
-    ldpc_generic::ldpc_dec_init(d_ldpc);
+    d_decoder = ldpc_generic::ldpc_dec_init(d_ldpc);
     decode = &ldpc_generic::ldpc_dec_decode;
 #endif
 #endif
@@ -425,7 +426,7 @@ int ldpc_decoder_bb_impl::general_work(int noutput_items,
                   int8_t{ 127 });
 
         // LDPC Decoding
-        int count = decode(d_aligned_buffer, d_soft, trials);
+        int count = decode(d_decoder.get(), d_aligned_buffer, d_soft, trials);
         if (count < 0) {
             d_total_trials += static_cast<uint64_t>(trials) * batch_frames;
             GR_LOG_DEBUG_LEVEL(

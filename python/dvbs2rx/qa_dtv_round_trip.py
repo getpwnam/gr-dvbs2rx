@@ -35,6 +35,38 @@ class qa_dtv_round_trip(gr_unittest.TestCase):
     def tearDown(self):
         self.tb = None
 
+    def test_ldpc_instances_keep_independent_code_rates(self):
+        receivers = []
+        for rate, native_rate, message_bits, seed in (
+            (dtv.C4_5, C4_5, 51840, 4),
+            (dtv.C5_6, C5_6, 54000, 5),
+        ):
+            rng = np.random.default_rng(seed)
+            bits = rng.integers(0, 2, size=32 * message_bits, dtype=np.uint8)
+            transmitter = gr.top_block()
+            source = blocks.vector_source_b(bits.tolist(), False)
+            encoder = dtv.dvb_ldpc_bb(dtv.STANDARD_DVBS2, dtv.FECFRAME_NORMAL,
+                                      rate, dtv.MOD_OTHER)
+            encoded = blocks.vector_sink_b()
+            transmitter.connect(source, encoder, encoded)
+            transmitter.run()
+
+            codewords = np.asarray(encoded.data(), dtype=np.uint8)
+            self.assertEqual(len(codewords), 32 * 64800)
+            codewords[np.arange(32) * 64800 + seed] ^= 1
+            llrs = np.where(codewords, 129, 127).astype(np.uint8)
+            received = blocks.vector_source_b(llrs.tolist(), False)
+            decoder = ldpc_decoder_bb(STANDARD_DVBS2, FECFRAME_NORMAL,
+                                      native_rate, MOD_16APSK, OM_MESSAGE,
+                                      INFO_OFF, 25, 0)
+            decoded = blocks.vector_sink_b()
+            self.tb.connect(received, decoder, decoded)
+            receivers.append((decoded, np.packbits(bits)))
+
+        self.tb.run()
+        for decoded, expected in receivers:
+            np.testing.assert_array_equal(decoded.data(), expected)
+
     def test_s2x_16apsk_25_36_recovers_independent_transmitter_bits(self):
         rng = random.Random(166)
         expected = [rng.getrandbits(1) for _ in range(3 * 64800)]

@@ -97,7 +97,10 @@ class LDPCDecoder
     }
 
 public:
-    LDPCDecoder() : initialized(false) {}
+    LDPCDecoder()
+        : bnl(nullptr), pty(nullptr), pos(nullptr), cnc(nullptr), initialized(false)
+    {
+    }
     void init(LDPCInterface* it)
     {
         if (initialized) {
@@ -106,8 +109,12 @@ public:
             delete[] cnc;
             delete[] pos;
         }
+        bnl = nullptr;
+        pty = nullptr;
+        pos = nullptr;
+        cnc = nullptr;
         initialized = true;
-        LDPCInterface* ldpc = it->clone();
+        std::unique_ptr<LDPCInterface> ldpc(it->clone());
         N = ldpc->code_len();
         K = ldpc->data_len();
         M = ldpc->group_len();
@@ -129,9 +136,10 @@ public:
             ldpc->next_bit();
         }
         LT = ldpc->links_total();
-        delete ldpc;
         bnl = reinterpret_cast<TYPE*>(aligned_alloc(sizeof(TYPE), sizeof(TYPE) * LT));
         pty = reinterpret_cast<TYPE*>(aligned_alloc(sizeof(TYPE), sizeof(TYPE) * R));
+        if (!bnl || !pty)
+            throw std::bad_alloc();
         uint16_t* tmp = new uint16_t[R * CNL];
         for (int i = 0; i < q; ++i)
             for (int j = 0; j < M; ++j)
@@ -168,5 +176,14 @@ public:
         }
     }
 };
+
+template <typename Decoder>
+LDPCDecoderHandle make_ldpc_decoder(LDPCInterface* it)
+{
+    auto decoder = std::make_unique<Decoder>();
+    decoder->init(it);
+    return { decoder.release(),
+             [](void* context) { delete static_cast<Decoder*>(context); } };
+}
 
 #endif

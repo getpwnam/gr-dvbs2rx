@@ -19,9 +19,11 @@ namespace gr {
 namespace dvbs2rx {
 
 /*!
- * \brief <+description of block+>
+ * \brief Decode LDPC soft bits into packed hard-decision bytes.
  * \ingroup dvbs2rx
  *
+ * Each instance owns its code geometry and scratch state. Decoders may run
+ * concurrently with different code rates.
  */
 class DVBS2RX_API ldpc_decoder_bb : virtual public gr::block
 {

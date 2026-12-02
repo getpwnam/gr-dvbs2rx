@@ -37,7 +37,8 @@ private:
     int d_simd_size; /**< Number of bytes on the SIMD register */
     int8_t* d_soft;
     void* d_aligned_buffer;
-    int (*decode)(void*, int8_t*, int);
+    LDPCDecoderHandle d_decoder;
+    int (*decode)(void*, void*, int8_t*, int);
     pmt::pmt_t d_pdu_meta;
     const pmt::pmt_t d_pdu_port_id = pmt::mp("llr_pdu");
     bool d_reference_export = false;
