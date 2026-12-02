@@ -9,7 +9,7 @@ templates:
 parameters:
 - id: sps
   label: Oversampling Factor
-  dtype: int
+  dtype: float
   default: 2
 - id: loop_bw
   label: Loop Bandwidth

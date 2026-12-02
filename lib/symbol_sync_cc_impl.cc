@@ -11,6 +11,8 @@
 #include <gnuradio/filter/firdes.h>
 #include <gnuradio/io_signature.h>
 #include <algorithm>
+#include <limits>
+#include <stdexcept>
 
 namespace gr {
 namespace dvbs2rx {
@@ -21,14 +23,15 @@ bool greater_than_or_equal(const uint64_t& value, const uint64_t& element)
 }
 
 
-gr_complex linear_interpolator::operator()(const gr_complex* in, int m_k, float mu) const
+inline gr_complex
+linear_interpolator::operator()(const gr_complex* in, int m_k, float mu) const
 {
     assert(m_k >= 0);
     // Linear interpolation from Eq. 8.61
     return mu * in[m_k + 1] + (1 - mu) * in[m_k];
 }
 
-gr_complex
+inline gr_complex
 quadratic_interpolator::operator()(const gr_complex* in, int m_k, float mu) const
 {
     assert((m_k - 2) >= 0);
@@ -47,7 +50,8 @@ quadratic_interpolator::operator()(const gr_complex* in, int m_k, float mu) cons
 }
 
 
-gr_complex cubic_interpolator::operator()(const gr_complex* in, int m_k, float mu) const
+inline gr_complex
+cubic_interpolator::operator()(const gr_complex* in, int m_k, float mu) const
 {
     assert((m_k - 2) >= 0);
     // Farrow coefficients from Table 8.4.2
@@ -68,7 +72,9 @@ gr_complex cubic_interpolator::operator()(const gr_complex* in, int m_k, float m
 
 static int calc_rrc_subfilt_len(float sps, int rrc_delay, size_t n_subfilt)
 {
-    return std::ceil(((2 * n_subfilt * sps * rrc_delay) + 1) / n_subfilt);
+    return static_cast<unsigned>(
+               std::ceil(((2.0 * n_subfilt * sps * rrc_delay) + 1) / n_subfilt)) |
+           1U;
 }
 
 polyphase_interpolator::polyphase_interpolator(float sps,
@@ -82,14 +88,15 @@ polyphase_interpolator::polyphase_interpolator(float sps,
 {
     // Design an RRC filter with an oversampling factor of "n_subfilt * sps"
     float poly_sps = n_subfilt * sps;
-    size_t n_poly_rrc_taps = (2 * poly_sps * rrc_delay) + 1;
+    size_t n_poly_rrc_taps =
+        static_cast<size_t>((2.0 * poly_sps * rrc_delay) + 1) | size_t{ 1 };
+    d_group_delay = static_cast<double>(n_poly_rrc_taps - 1) / (2 * n_subfilt);
     std::vector<float> rrc_taps = filter::firdes::root_raised_cosine(
         n_subfilt, poly_sps, 1.0, rolloff, n_poly_rrc_taps);
     assert(rrc_taps.size() == n_poly_rrc_taps);
 
     // Zero-pad the filter to a length that is an integer multiple of "n_subfilt"
-    size_t n_zero_pad = n_subfilt - (n_poly_rrc_taps % n_subfilt);
-    rrc_taps.resize(n_poly_rrc_taps + n_zero_pad, 0.0);
+    rrc_taps.resize(d_subfilt_len * n_subfilt, 0.0);
     assert(rrc_taps.size() % n_subfilt == 0);
 
     // Apply the polyphase decomposition. That is, split the original filter taps into
@@ -120,7 +127,7 @@ polyphase_interpolator::polyphase_interpolator(float sps,
     assert(d_subfilt_len % 2 == 1); // odd length (even-symmetric around the peak)
 }
 
-gr_complex
+inline gr_complex
 polyphase_interpolator::operator()(const gr_complex* in, int m_k, double mu) const
 {
     int idx_subfilt = (int)std::floor(d_n_subfilt * mu);
@@ -139,7 +146,8 @@ symbol_sync_cc::sptr symbol_sync_cc::make(float sps,
                                           float rolloff,
                                           int rrc_delay,
                                           int n_subfilt,
-                                          int interp_method)
+                                          int interp_method,
+                                          double input_delay)
 {
     return gnuradio::make_block_sptr<symbol_sync_cc_impl>(
         sps,
@@ -148,7 +156,8 @@ symbol_sync_cc::sptr symbol_sync_cc::make(float sps,
         rolloff,
         rrc_delay,
         n_subfilt,
-        static_cast<interp_method_t>(interp_method));
+        static_cast<interp_method_t>(interp_method),
+        input_delay);
 }
 
 // NOTE: All equations references that follow refer to the book "Digital Communications: A
@@ -202,19 +211,38 @@ void symbol_sync_cc_impl::set_pi_constants(float loop_bw, float damping_factor)
 /*
  * The private constructor
  */
+static double checked_samples_per_symbol(float sps,
+                                         int rrc_delay,
+                                         int n_subfilt,
+                                         double input_delay)
+{
+    // Validate before integer conversion or allocation of the RRC bank.
+    if (!std::isfinite(sps) || sps < 2.0 || rrc_delay <= 0 || n_subfilt <= 0 ||
+        !std::isfinite(input_delay) || input_delay < 0 ||
+        2.0 * n_subfilt * sps * rrc_delay + 1 >=
+            static_cast<double>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument(
+            "sps must be finite and >= 2 with representable RRC geometry and a finite nonnegative input delay");
+    }
+    return sps;
+}
+
 symbol_sync_cc_impl::symbol_sync_cc_impl(float sps,
                                          float loop_bw,
                                          float damping_factor,
                                          float rolloff,
                                          int rrc_delay,
                                          int n_subfilt,
-                                         interp_method_t interp_method)
+                                         interp_method_t interp_method,
+                                         double input_delay)
     : gr::block("symbol_sync_cc",
                 gr::io_signature::make(1, 1, sizeof(gr_complex)),
                 gr::io_signature::makev(
                     1, 2, std::vector<int>{ sizeof(gr_complex), sizeof(double) })),
-      d_sps(sps),
-      d_midpoint(sps / 2),
+      d_sps(checked_samples_per_symbol(sps, rrc_delay, n_subfilt, input_delay)),
+      d_input_delay(input_delay),
+      d_midpoint(static_cast<int>(d_sps / 2)),
+      d_midpoint_fraction(d_sps / 2 - d_midpoint),
       d_K1(-1), // assume -1 means uninitialized for K1, K2, and Kp
       d_K2(-1),
       d_Kp(-1),
@@ -222,17 +250,12 @@ symbol_sync_cc_impl::symbol_sync_cc_impl(float sps,
       d_nominal_step(1.0 / sps),
       d_cnt(1.0 - d_nominal_step), // modulo-1 counter (always ">= 0" and "< 1")
       d_mu(0),
-      d_jump(d_sps),
+      d_jump(static_cast<int>(d_sps)),
       d_init(false),
       d_last_xi(0),
       d_interp_method(interp_method),
       d_poly_interp(sps, rolloff, rrc_delay, n_subfilt)
 {
-    if ((ceilf(sps) != sps) || (floorf(sps) != sps) || (static_cast<int>(sps) % 2 != 0) ||
-        (sps < 2.0)) {
-        throw std::runtime_error("sps has to be an even integer >= 2");
-    }
-
     // Define the loop constants.
     set_gted_gain(rolloff);
     set_pi_constants(loop_bw, damping_factor);
@@ -259,6 +282,8 @@ symbol_sync_cc_impl::symbol_sync_cc_impl(float sps,
     default:
         throw std::runtime_error("Invalid interpolation method (choose from 0 to 3)");
     }
+    if (d_midpoint_fraction > 0)
+        ++d_history;
     set_history(d_history + 1); // GR basic block's history is actually history + 1
 
     // The work function has to move tags from arbitrary sample instants to output
@@ -331,6 +356,10 @@ std::pair<int, int> symbol_sync_cc_impl::loop(const gr_complex* in,
         n += 2; // assume the loop starts at "n=d_history + 1"
     }
 
+    const double filter_delay =
+        d_interp_method == interp_method_t::POLYPHASE
+            ? d_poly_interp.get_group_delay() - 1.0
+            : (d_interp_method == interp_method_t::LINEAR ? 0.0 : 1.0);
     while ((n + d_jump) < ninput_items && k < noutput_items) {
         // This loop jumps from strobe to strobe, so every iteration processes a strobe
         // index and produces an interpolated symbol in the output. Index n is always a
@@ -338,10 +367,6 @@ std::pair<int, int> symbol_sync_cc_impl::loop(const gr_complex* in,
         n += d_jump;
         int m_k = n - 1;       // basepoint index
         d_strobe_idx[k] = m_k; // save the strobe index to use later when placing tags
-        const double filter_delay =
-            d_interp_method == interp_method_t::POLYPHASE
-                ? static_cast<double>(d_poly_interp.get_subfilt_delay() - 1)
-                : (d_interp_method == interp_method_t::LINEAR ? 0.0 : 1.0);
         d_strobe_coords[k] = m_k + d_mu - filter_delay;
         // NOTE: define the strobe index as the basepoint index, following the definition
         // on Michael Rice's book. If we wanted to define the strobe index as the closest
@@ -353,7 +378,13 @@ std::pair<int, int> symbol_sync_cc_impl::loop(const gr_complex* in,
         out[k] = interp(in, m_k, d_mu);
 
         // Zero-crossing interpolant
-        gr_complex x_zc = interp(in, m_k - d_midpoint, d_mu);
+        int midpoint = m_k - d_midpoint;
+        double midpoint_mu = d_mu - d_midpoint_fraction;
+        if (midpoint_mu < 0) {
+            --midpoint;
+            midpoint_mu = std::min(midpoint_mu + 1.0, std::nextafter(1.0, 0.0));
+        }
+        gr_complex x_zc = interp(in, midpoint, midpoint_mu);
 
         // Error detected by the Gardner TED (purely non-data-aided)
         float e = x_zc.real() * (d_last_xi.real() - out[k].real()) +
@@ -388,27 +419,23 @@ std::pair<int, int> symbol_sync_cc_impl::loop(const gr_complex* in,
         // on the remaining iterations.
         if (W1 > d_cnt) {
             d_jump = 1;
+            d_mu = d_cnt / W1;
+            d_cnt = d_cnt - W1 + 1;
         } else {
-            d_jump = std::floor((d_cnt - W1) / W2) + 2;
-        }
-        assert(d_jump > 0);
-
-        if (d_jump > 1) {
+            const double steps = (d_cnt - W1) / W2;
+            const int whole_steps = static_cast<int>(steps);
+            d_jump = whole_steps + 2;
             // Counter value on the next basepoint index (before the next underflow)
-            double cnt_basepoint = d_cnt - W1 - ((d_jump - 2) * W2);
+            double cnt_basepoint = d_cnt - W1 - (whole_steps * W2);
             assert(cnt_basepoint >= 0);
 
-            // Update the fractional symbol timing offset estimate using Eq. (8.89).
-            d_mu = cnt_basepoint / W2;
+            // Reuse the quotient's fractional part instead of dividing the residual.
+            d_mu = steps - whole_steps;
 
             // Counter value after the underflow (and the corresponding mod-1 wrap-around)
             d_cnt = cnt_basepoint - W2 + 1;
-        } else {
-            // Same as above, but assuming the counter underflows with a single step W1,
-            // in which case the basepoint count is simply d_cnt.
-            d_mu = d_cnt / W1;
-            d_cnt = d_cnt - W1 + 1;
         }
+        assert(d_jump > 0);
         // d_mu is the ratio between the mod-1 counter value at the basepoint index and
         // the counter step (W1 or W2) that leads to underflow in the next cycle. Hence,
         // the denominator is always greater than the numerator, otherwise the counter
@@ -472,7 +499,7 @@ int symbol_sync_cc_impl::general_work(int noutput_items,
     if (output_items.size() > 1) {
         double* coords = reinterpret_cast<double*>(output_items[1]);
         for (int i = 0; i < k; i++)
-            coords[i] = n_read + d_strobe_coords[i] - d_history;
+            coords[i] = n_read + d_strobe_coords[i] - d_history - d_input_delay;
     }
     std::vector<tag_t> tags;
     get_tags_in_range(tags, input_port, n_read, n_read + n_consumed);
@@ -480,32 +507,29 @@ int symbol_sync_cc_impl::general_work(int noutput_items,
     if (!d_pending_tags.empty())
         d_pending_tags.clear();
 
-    // The incoming tag offsets are oblivious to this block's history. For instance,
-    // tag offset 0 refers to the first new input sample. In contrast, the strobe
-    // indexes saved on vector "d_strobe_idx" are offset by the input buffer history.
-    // Hence, account for the buffer history on the target strobe index.
-    //
-    // When using the polyphase interpolator, consider also the subfilter delay. The
-    // interpolator processes samples "n - N + 1" to "n" (inclusive), where N is the
-    // subfilter length. However, the RRC subfilter has a peak in its central point when
-    // mu < 0.5 and at the center point minus one (a shorter delay) for mu > 0.5. Thus,
-    // the output interpolant is more strongly influenced by either sample "n - D", where
-    // "D" is the subfilter delay (from d_subfilt_delay), or sample "n - D + 1". In terms
-    // of the basepoint index, the interpolant is more strongly influenced by the sample
-    // at "m_k + 1 - D" for mu < 0.5, and "m_k + 2 - D" for mu > 0.5. Again, as for the
-    // other interpolation methods, assume the case of mu < 0.5 for simplicity.
-    unsigned int strobe_offset = (d_interp_method == interp_method_t::POLYPHASE)
-                                     ? (d_history + d_poly_interp.get_subfilt_delay() - 1)
-                                     : d_history;
+    // Polyphase coordinates retain the prototype's fractional group delay.
+    // Preserve the polynomial interpolators' existing basepoint tag placement.
     for (auto& tag : tags) {
-        uint64_t target_strobe_idx = tag.offset - n_read + strobe_offset;
-        // Find the first strobe index past or equal the target
-        const auto last = d_strobe_idx.begin() + k;
-        const auto it = std::upper_bound(
-            d_strobe_idx.begin(), last, target_strobe_idx, greater_than_or_equal);
-
-        if (it != last) {
-            tag.offset = n_written + (it - d_strobe_idx.begin());
+        int strobe;
+        if (d_interp_method == interp_method_t::POLYPHASE) {
+            // Match rounding in the absolute input-clock domain.
+            strobe = std::lower_bound(d_strobe_coords.begin(),
+                                      d_strobe_coords.begin() + k,
+                                      static_cast<double>(tag.offset),
+                                      [n_read, this](double coordinate, double target) {
+                                          return n_read + coordinate - d_history < target;
+                                      }) -
+                     d_strobe_coords.begin();
+        } else {
+            const uint64_t target = tag.offset - n_read + d_history;
+            strobe = std::upper_bound(d_strobe_idx.begin(),
+                                      d_strobe_idx.begin() + k,
+                                      target,
+                                      greater_than_or_equal) -
+                     d_strobe_idx.begin();
+        }
+        if (strobe < k) {
+            tag.offset = n_written + strobe;
             add_item_tag(output_port, tag);
         } else {
             // The tag does not have a strobe in this work. Save it for the next call.
