@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(symbol_sync_cc.h)                                          */
-/* BINDTOOL_HEADER_FILE_HASH(9a1af62e0d1bde87191c0a0ee46e1169)                     */
+/* BINDTOOL_HEADER_FILE_HASH(f2177062707278c5a22b6b8ba419a4fc)                     */
 /***********************************************************************************/
 
 #include <pybind11/complex.h>
@@ -45,5 +45,6 @@ void bind_symbol_sync_cc(py::module& m)
              py::arg("rrc_delay") = 5,
              py::arg("n_subfilt") = 128,
              py::arg("interp_method") = 0,
+             py::arg("input_delay") = 0.0,
              D(symbol_sync_cc, make));
 }

@@ -31,8 +31,8 @@ namespace dvbs2rx {
  * itself. In contrast, when using any other interpolation scheme (linear, quadratic, or
  * cubic), this block must be preceded by a dedicated matched filter block.
  *
- * Note the current implementation only supports integer and even oversampling ratios
- * greater than or equal to two. Odd or fractional oversampling ratio are for future work.
+ * The oversampling ratio may be fractional and must be finite and at least two.
+ * The Gardner half-symbol interpolant includes the fractional half-symbol delay.
  */
 class DVBS2RX_API symbol_sync_cc : virtual public gr::block
 {
@@ -42,7 +42,7 @@ public:
     /*!
      * \brief Return a shared_ptr to a new instance of dvbs2rx::symbol_sync_cc.
      *
-     * \param sps (float) Oversampling ratio.
+     * \param sps (float) Finite oversampling ratio, greater than or equal to two.
      * \param loop_bw (float) Loop bandwidth.
      * \param damping_factor (float) Damping factor.
      * \param rolloff (float) Rolloff factor.
@@ -54,6 +54,9 @@ public:
      * interp_method=0. Ignored if using another interpolation method.
      * \param interp_method (int) Interpolation method: polyphase (0),
      * linear (1), quadratic (2), or cubic (3).
+     * \param input_delay (double) Additional upstream filter group delay in input
+     * samples. Must be finite and nonnegative. Subtracted from source coordinates
+     * on output port 1 only; interpolation and stream-tag placement are unchanged.
      *
      * \note The number of subfilters `n_subfilt` used with the polyphase interpolator
      * does not impact on the computational cost. A single subfilter is used per strobe,
@@ -74,7 +77,8 @@ public:
                      float rolloff,
                      int rrc_delay = 5,
                      int n_subfilt = 128,
-                     int interp_method = 0);
+                     int interp_method = 0,
+                     double input_delay = 0.0);
 };
 
 } // namespace dvbs2rx

@@ -35,7 +35,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
                           n_subfilt=128,
                           tag_period=None,
                           source_coords=False,
-                          interp_method=1):
+                          interp_method=1,
+                          input_delay=0):
         """Set up the flowgraph
 
         Vector Source -> Symbol Sync -> Vector Sink
@@ -45,7 +46,7 @@ class qa_plsync_cc(gr_unittest.TestCase):
 
         Args:
             in_stream (list): Stream to feed into the symbol synchronizer.
-            sps (int): Samples per symbol (oversampling ratio).
+            sps (float): Samples per symbol (oversampling ratio), at least two.
             loop_bw (float): Loop bandwidth.
             damping (float): Loop damping factor.
             rolloff (float): Raised cosine rolloff factor.
@@ -54,7 +55,7 @@ class qa_plsync_cc(gr_unittest.TestCase):
         """
         src = blocks.vector_source_c(tuple(in_stream))
         symbol_sync = symbol_sync_cc(sps, loop_bw, damping, rolloff, rrc_delay,
-                                     n_subfilt, interp_method)
+                                     n_subfilt, interp_method, input_delay)
         self.sink = blocks.vector_sink_c()
         if source_coords:
 
@@ -137,6 +138,110 @@ class qa_plsync_cc(gr_unittest.TestCase):
                 self.assertListEqual(expected, self.coord_sink.values)
                 self.assertListEqual([complex(value) for value in expected],
                                      self.sink.data())
+
+    def test_fractional_open_loop_coordinates(self):
+        samples = np.arange(512, dtype=np.complex64)
+        for sps in (2.5, 3.0, 61440 / 23000):
+            for method, delay in ((1, 0), (2, 1), (3, 1)):
+                for batch in (13, 4096):
+                    with self.subTest(sps=sps, method=method, batch=batch):
+                        self.tb = gr.top_block()
+                        self._set_up_flowgraph(samples,
+                                               sps,
+                                               damping=0,
+                                               source_coords=True,
+                                               interp_method=method)
+                        self.tb.run(batch)
+                        coords = np.asarray(self.coord_sink.values)
+                        self.assertGreater(len(coords), 100)
+                        expected = (
+                            int(sps) - delay +
+                            np.arange(len(coords)) * float(np.float32(sps)))
+                        np.testing.assert_allclose(coords,
+                                                   expected,
+                                                   atol=1e-9,
+                                                   rtol=0)
+                        np.testing.assert_allclose(self.sink.data(),
+                                                   coords,
+                                                   atol=1e-4,
+                                                   rtol=0)
+
+    def test_fractional_polyphase_convergence_and_coordinates(self):
+        rng = np.random.default_rng(42)
+        symbols = np.exp(1j *
+                         (np.pi / 4 + np.pi / 2 * rng.integers(0, 4, 5000)))
+        for up, down, method in ((5, 2, 0), (1536, 575, 0), (3, 1, 0),
+                                 (5, 2, 3), (1536, 575, 3)):
+            with self.subTest(sps=up / down, method=method):
+                tx_delay = 10
+                taps = firdes.root_raised_cosine(up, up, 1, 0.25,
+                                                 2 * tx_delay * up + 1)
+                if method == 3:
+                    taps = convolve(taps, taps) / up
+                    tx_delay *= 2
+                samples = upfirdn(taps, symbols, up=up, down=down)
+                self.tb = gr.top_block()
+                self._set_up_flowgraph(samples,
+                                       up / down,
+                                       loop_bw=0.003,
+                                       rolloff=0.25,
+                                       source_coords=True,
+                                       interp_method=method)
+                self.tb.run(127)
+                coords = np.asarray(self.coord_sink.values)
+                output = np.asarray(self.sink.data())
+                positions = coords / (up / down) - tx_delay
+                indices = np.rint(positions).astype(int)
+                settled = (indices >= 2000) & (indices < len(symbols) - 100)
+                self.assertGreater(np.count_nonzero(settled), 2000)
+                np.testing.assert_allclose(positions[settled],
+                                           indices[settled],
+                                           atol=0.04,
+                                           rtol=0)
+                self.assertLess(
+                    np.mean(
+                        np.abs(output[settled] -
+                               symbols[indices[settled]])**2), 0.003)
+
+    def test_fractional_polyphase_tag_coordinates(self):
+        self._set_up_flowgraph(np.zeros(512, dtype=np.complex64),
+                               2.5,
+                               damping=0,
+                               source_coords=True,
+                               interp_method=0,
+                               tag_period=7)
+        self.tb.run(13)
+        coords = np.asarray(self.coord_sink.values)
+        expected = np.searchsorted(coords, np.arange(0, 512, 7))
+        expected = expected[expected < len(coords)]
+        observed = [tag.offset for tag in self.tag_sink.current_tags()]
+        self.assertListEqual(expected.tolist(), observed)
+
+    def test_invalid_sampling_ratio(self):
+        for sps in (float("nan"), float("inf"), 1.5, -2, 1e30):
+            with self.subTest(sps=sps):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    symbol_sync_cc(sps, 0.001, 1.0, 0.25, 5, 128, 0)
+
+    def test_upstream_filter_delay_coordinates(self):
+        samples = np.arange(512, dtype=np.complex64)
+        self._set_up_flowgraph(samples,
+                               2.5,
+                               damping=0,
+                               source_coords=True,
+                               interp_method=3,
+                               input_delay=14.25)
+        self.tb.run(13)
+        coords = np.asarray(self.coord_sink.values)
+        self.assertGreater(len(coords), 100)
+        np.testing.assert_allclose(self.sink.data(),
+                                   coords + 14.25,
+                                   atol=1e-4,
+                                   rtol=0)
+        for invalid in (-1.0, float("nan"), float("inf")):
+            with self.subTest(input_delay=invalid):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    symbol_sync_cc(2.5, 0.001, 1.0, 0.25, 5, 128, 3, invalid)
 
     def test_closed_loop_convergence(self):
         """Test whether the loop converges after enough symbols"""

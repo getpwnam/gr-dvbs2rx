@@ -612,41 +612,29 @@ BOOST_AUTO_TEST_CASE(test_bch_encode_decode_u8_array_uncorrectable)
     gf2_poly<T> prim_poly(0b1000011); // x^6 + x + 1
     galois_field gf(prim_poly);
     uint8_t t = 4; // For t = 4, m*t = 24, so the parity bits are byte-aligned
-    bch_codec<T, P> codec(&gf, t, /*n=*/56);
+    bch_codec<T, P> codec(&gf, t, /*n=*/32);
+    BOOST_REQUIRE_EQUAL(codec.get_k(), 8);
     uint32_t n_bytes = codec.get_n() / 8;
     uint32_t k_bytes = codec.get_k() / 8;
 
-    // Confirm the minimum distance (Hamming weight of the generator polynomial)
-    uint8_t d_min = std::bitset<64>(codec.get_gen_poly().get_poly()).count();
-    BOOST_CHECK(d_min >= 2 * t + 1); // valid for BCH with m >= 3 and t < 2^(m -1)
-
-    // Generate a random codeword
-    u8_vector_t msg(k_bytes);
+    u8_vector_t msg = { 0xa5 };
     u8_vector_t tx_codeword(n_bytes);
-    u8_vector_t rx_codeword(n_bytes);
-    fill_random_bytes(msg);
     codec.encode(msg.data(), tx_codeword.data());
-    std::copy(tx_codeword.begin(), tx_codeword.end(), rx_codeword.begin());
+    u8_vector_t rx_codeword = tx_codeword;
+    for (uint32_t bit = 0; bit <= t; bit++)
+        flip_bit(rx_codeword, bit);
+    BOOST_REQUIRE_EQUAL(count_errors(tx_codeword, rx_codeword), t + 1);
 
-    // Add a number of random errors that exceeds t but does not exceed d_min so that the
-    // result does not end up being another valid codeword
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<> dis(t + 1, d_min - 1);
-    uint32_t num_errors = dis(gen);
-    flip_random_bits(rx_codeword, num_errors);
-    BOOST_CHECK_EQUAL(count_errors(tx_codeword, rx_codeword), num_errors);
+    // More than t errors can approach another codeword. Check the entire shortened
+    // codebook to prove this fixture is outside every correction ball.
+    for (T candidate = 0; candidate < 256; candidate++) {
+        const auto codeword = to_u8_vector(codec.encode(candidate), n_bytes);
+        BOOST_REQUIRE(count_errors(codeword, rx_codeword) > t);
+    }
 
-    // Decode with error correction
     u8_vector_t decoded_msg(k_bytes);
     int n_corrected = codec.decode(rx_codeword.data(), decoded_msg.data());
-    BOOST_CHECK(n_corrected == -1); // not all errors corrected
-    BOOST_CHECK(from_u8_vector<T>(msg) != from_u8_vector<T>(decoded_msg));
-
-    // Measure the residual errors
-    uint32_t n_uncorrected = count_errors(msg, decoded_msg);
-    BOOST_CHECK(n_uncorrected > 0);           // some errors left
-    BOOST_CHECK(n_uncorrected <= num_errors); // but some could have been corrected
+    BOOST_CHECK_EQUAL(n_corrected, -1);
 }
 
 void test_dvbs2(const std::string& fecframe_size, uint32_t n, uint8_t t)

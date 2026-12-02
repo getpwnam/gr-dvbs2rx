@@ -53,22 +53,22 @@ constexpr unsigned hist_linear_interp = 1;    // accesses m_k = n - 1
 constexpr unsigned hist_quadratic_interp = 3; // accesses m_k - 2 = n - 3
 constexpr unsigned hist_cubic_interp = 3;     // accesses m_k - 2 = n - 3
 
-struct linear_interpolator : public base_interpolator<float> {
+struct linear_interpolator final : public base_interpolator<float> {
     linear_interpolator() : base_interpolator(hist_linear_interp){};
     gr_complex operator()(const gr_complex* in, int m_k, float mu) const;
 };
 
-struct quadratic_interpolator : public base_interpolator<float> {
+struct quadratic_interpolator final : public base_interpolator<float> {
     quadratic_interpolator() : base_interpolator(hist_quadratic_interp){};
     gr_complex operator()(const gr_complex* in, int m_k, float mu) const;
 };
 
-struct cubic_interpolator : public base_interpolator<float> {
+struct cubic_interpolator final : public base_interpolator<float> {
     cubic_interpolator() : base_interpolator(hist_cubic_interp){};
     gr_complex operator()(const gr_complex* in, int m_k, float mu) const;
 };
 
-struct polyphase_interpolator : public base_interpolator<double> {
+struct polyphase_interpolator final : public base_interpolator<double> {
     polyphase_interpolator(float sps, float rolloff, int rrc_delay, size_t n_subfilt);
     gr_complex operator()(const gr_complex* in, int m_k, double mu) const;
     // NOTE: on the polyphase interpolator, represent mu by a double (instead of float) to
@@ -76,30 +76,34 @@ struct polyphase_interpolator : public base_interpolator<double> {
     // can handle mu=1.0 (although the effects are TBC), the polyphase would certainly
     // segfault with mu=1.0, as that would lead to an out-of-range subfilter index.
     size_t get_subfilt_delay() const { return d_subfilt_delay; }
+    double get_group_delay() const { return d_group_delay; }
 
 private:
     std::vector<volk::vector<float>> d_rrc_subfilters; /** Vector of RRC subfilters */
     size_t d_n_subfilt;     /** Number of subfilters in the polyphase RRC filter bank */
     size_t d_subfilt_len;   /** Number of taps in each RRC subfilter */
     size_t d_subfilt_delay; /** RRC subfilter delay */
+    double d_group_delay;   /** Prototype delay in input samples */
 };
 
 class DVBS2RX_API symbol_sync_cc_impl : public symbol_sync_cc
 {
 private:
-    int d_sps;             /**< Samples per symbol (oversampling ratio) */
-    int d_midpoint;        /**< Midpoint index between interpolants */
-    unsigned d_history;    /**< History of samples in the input buffer */
-    float d_K1;            /**< PI filter's proportional constant */
-    float d_K2;            /**< PI filter's integrator constant */
-    float d_Kp;            /**< Gardner TED gain */
-    double d_vi;           /**< Last integrator value */
-    double d_nominal_step; /**< Nominal mod-1 counter step (equal to "1/d_sps") */
-    double d_cnt;          /**< Modulo-1 counter */
-    double d_mu;           /**< Fractional symbol timing offset estimate */
-    int d_jump;            /**< Samples to jump until the next strobe */
-    bool d_init;           /**< Whether the loop is initialized (after the first work) */
-    gr_complex d_last_xi;  /**< Last output interpolant */
+    double d_sps;               /**< Samples per symbol (oversampling ratio) */
+    double d_input_delay;       /**< Upstream filter delay for source coordinates */
+    int d_midpoint;             /**< Midpoint index between interpolants */
+    double d_midpoint_fraction; /**< Fractional half-symbol input delay */
+    unsigned d_history;         /**< History of samples in the input buffer */
+    float d_K1;                 /**< PI filter's proportional constant */
+    float d_K2;                 /**< PI filter's integrator constant */
+    float d_Kp;                 /**< Gardner TED gain */
+    double d_vi;                /**< Last integrator value */
+    double d_nominal_step;      /**< Nominal mod-1 counter step (equal to "1/d_sps") */
+    double d_cnt;               /**< Modulo-1 counter */
+    double d_mu;                /**< Fractional symbol timing offset estimate */
+    int d_jump;                 /**< Samples to jump until the next strobe */
+    bool d_init;          /**< Whether the loop is initialized (after the first work) */
+    gr_complex d_last_xi; /**< Last output interpolant */
     std::vector<int> d_strobe_idx;       /**< Indexes of the output interpolants */
     std::vector<double> d_strobe_coords; /**< Input coordinates of output interpolants */
     std::vector<tag_t> d_pending_tags;   /**< Pending tags from the previous work */
@@ -129,7 +133,8 @@ public:
                         float rolloff,
                         int rrc_delay,
                         int n_subfilt,
-                        interp_method_t interp_method);
+                        interp_method_t interp_method,
+                        double input_delay = 0.0);
     ~symbol_sync_cc_impl();
 
     void forecast(int noutput_items, gr_vector_int& ninput_items_required);
