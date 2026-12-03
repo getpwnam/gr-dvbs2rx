@@ -79,7 +79,8 @@ never an invented transmitted-frame identity. Acquisition losses emit no
 decoder frame; source ranges and the input corpus annotations reveal gaps.
 The native `PLFRAME_SOURCE_RANGE` dictionary additionally carries a PMT boolean
 `pilots` from the associated frame's decoded PLS; it is not inferred from the
-coordinate span. The existing fixed-profile reference manifest remains unchanged.
+coordinate span. The fixed-profile reference manifest retains its schema version,
+but non-null `source_range` objects now also include the boolean `pilots` field.
 
 Each `batches` entry records `first_frame`, the number of actual SIMD lanes
 (`frames`), decoder `implementation`, `batch_trials` and `batch_converged`.
