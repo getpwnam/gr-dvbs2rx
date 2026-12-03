@@ -1,8 +1,18 @@
 # Changelog
 
 - [Changelog](#changelog)
+  - [1.6.0 (unreleased)](#160-unreleased)
   - [1.4.0](#131)
   - [1.3.0](#130)
+
+## 1.6.0 (unreleased)
+
+- Add optional ninth LDPC decoder argument `max_batch_wait_ms=0`; values
+  1..1000 enable scheduler-bound partial SIMD batching on still-open inputs.
+  Zero retains existing full-batch/EOF behavior. Rebuild downstream native
+  consumers for the changed factory signature.
+- Include a per-frame PMT boolean `pilots` in `PLFRAME_SOURCE_RANGE`, from
+  the decoded PLS, without changing range endpoints or `XFECFRAME` tags.
 
 ## 1.4.0
 

@@ -223,7 +223,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
                        closed_loop=False,
                        pilots=False,
                        debug_tags=True,
-                       source_coordinates=False):
+                       source_coordinates=False,
+                       pilot_sequence=None):
         """Set up and run the flowgraph to completion
 
         Args:
@@ -237,6 +238,7 @@ class qa_plsync_cc(gr_unittest.TestCase):
             pilots (bool): Whether to use a test PLFRAME containing pilots.
             debug_tags (bool): Wether to debug the XFECFRAME tags.
             source_coordinates (bool): Whether to provide source coordinates.
+            pilot_sequence (list): Optional per-frame pilot settings.
 
         Returns:
             (list) List of tags collected by the Tag Debug block if
@@ -254,6 +256,14 @@ class qa_plsync_cc(gr_unittest.TestCase):
         # --- Input ---
         self._set_test_plframe(pilots)
         in_syms = replicate_plframes(nframes, self.plframe)
+        if pilot_sequence is not None:
+            frames = [
+                get_test_plframe(enabled, self.tx_gold_code)[0]
+                for enabled in pilot_sequence
+            ]
+            # One trailing PLHEADER is needed to delimit the final payload.
+            in_syms = tuple(symbol for frame in frames for symbol in frame)
+            in_syms += tuple(frames[0][:90])
         if (rnd_offset):
             delay = 2 * self.rng.randint(1000)
             in_syms = tuple(np.zeros(delay)) + in_syms
@@ -461,6 +471,34 @@ class qa_plsync_cc(gr_unittest.TestCase):
         ]
         self._assert_tags(tags, "PLFRAME_SOURCE_RANGE", 2, expected_ranges,
                           [0, self.xfecframe_len])
+
+    def test_source_coordinates_mixed_pilots(self):
+        sequence = [False, True, True, False, True, False]
+        tags = self._run_flowgraph(len(sequence),
+                                   source_coordinates=True,
+                                   pilot_sequence=sequence)
+        ranges = [tag for tag in tags
+                  if pmt.eq(tag.key, pmt.intern("PLFRAME_SOURCE_RANGE"))]
+        xfecframes = [tag for tag in tags
+                      if pmt.eq(tag.key, pmt.intern("XFECFRAME"))]
+        self.assertEqual(len(ranges), len(sequence))
+        self.assertEqual(len(xfecframes), len(sequence))
+        start = 1000.25
+        for index, (tag, xfecframe, pilots) in enumerate(
+                zip(ranges, xfecframes, sequence)):
+            end = start + 2.0 * len(get_test_plframe(pilots)[0])
+            self.assertEqual(tag.offset, index * self.xfecframe_len)
+            self.assertEqual(xfecframe.offset, tag.offset)
+            self.assertEqual(pmt.to_long(pmt.car(xfecframe.value)), self.modcod)
+            self.assertTrue(pmt.to_bool(pmt.cdr(xfecframe.value)))
+            self.assertEqual(pmt.to_double(pmt.dict_ref(
+                tag.value, pmt.intern("start"), pmt.PMT_NIL)), start)
+            self.assertEqual(pmt.to_double(pmt.dict_ref(
+                tag.value, pmt.intern("end"), pmt.PMT_NIL)), end)
+            pilot_value = pmt.dict_ref(tag.value, pmt.intern("pilots"), pmt.PMT_NIL)
+            self.assertTrue(pmt.is_bool(pilot_value))
+            self.assertEqual(pmt.to_bool(pilot_value), pilots)
+            start = end
 
     def test_detect_noisy_plheader_open_loop(self):
         """Test detection of a noisy modulated PLHEADER in open loop

@@ -22,6 +22,8 @@
 #include <boost/format.hpp>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <thread>
 
 #ifdef CPU_FEATURES_ARCH_ARM
 #include "cpuinfo_arm.h"
@@ -63,7 +65,8 @@ ldpc_decoder_bb::sptr ldpc_decoder_bb::make(dvb_standard_t standard,
                                             dvb_outputmode_t outputmode,
                                             dvb_infomode_t infomode,
                                             int max_trials,
-                                            int debug_level)
+                                            int debug_level,
+                                            int max_batch_wait_ms)
 {
     return gnuradio::get_initial_sptr(new ldpc_decoder_bb_impl(standard,
                                                                framesize,
@@ -72,7 +75,8 @@ ldpc_decoder_bb::sptr ldpc_decoder_bb::make(dvb_standard_t standard,
                                                                outputmode,
                                                                infomode,
                                                                max_trials,
-                                                               debug_level));
+                                                               debug_level,
+                                                               max_batch_wait_ms));
 }
 
 /*
@@ -85,7 +89,8 @@ ldpc_decoder_bb_impl::ldpc_decoder_bb_impl(dvb_standard_t standard,
                                            dvb_outputmode_t outputmode,
                                            dvb_infomode_t infomode,
                                            int max_trials,
-                                           int debug_level)
+                                           int debug_level,
+                                           int max_batch_wait_ms)
     : gr::block("ldpc_decoder_bb",
                 gr::io_signature::make(1, 1, sizeof(int8_t)),
                 gr::io_signature::make(1, 1, sizeof(unsigned char))),
@@ -94,8 +99,12 @@ ldpc_decoder_bb_impl::ldpc_decoder_bb_impl(dvb_standard_t standard,
       d_frame_cnt(0),
       d_total_trials(0),
       d_max_trials(max_trials),
-      d_decoder(nullptr, nullptr)
+      d_decoder(nullptr, nullptr),
+      d_max_batch_wait_ms(max_batch_wait_ms)
 {
+    if (max_batch_wait_ms < 0 || max_batch_wait_ms > 1000) {
+        throw std::invalid_argument("max_batch_wait_ms must be 0 or 1..1000");
+    }
     fec_info_t fec_info;
     get_fec_info(standard, framesize, rate, fec_info);
     d_kldpc = fec_info.ldpc.k;
@@ -354,10 +363,10 @@ ldpc_decoder_bb_impl::ldpc_decoder_bb_impl(dvb_standard_t standard,
     d_soft = new int8_t[d_ldpc->code_len() * d_simd_size];
     d_aligned_buffer = aligned_alloc(d_simd_size, d_simd_size * d_ldpc->code_len());
     if (outputmode == OM_MESSAGE) {
-        set_output_multiple(d_kldpc_bytes * d_simd_size);
+        set_output_multiple(d_kldpc_bytes * (d_max_batch_wait_ms ? 1 : d_simd_size));
         set_relative_rate((double)d_kldpc_bytes / d_nldpc);
     } else {
-        set_output_multiple(d_nldpc_bytes * d_simd_size);
+        set_output_multiple(d_nldpc_bytes * (d_max_batch_wait_ms ? 1 : d_simd_size));
         set_relative_rate((double)d_nldpc_bytes / d_nldpc);
     }
 
@@ -383,6 +392,12 @@ ldpc_decoder_bb_impl::~ldpc_decoder_bb_impl()
 void ldpc_decoder_bb_impl::forecast(int noutput_items,
                                     gr_vector_int& ninput_items_required)
 {
+    if (d_max_batch_wait_ms) {
+        // Buffered frames must progress even when upstream stays open and idle.
+        ninput_items_required[0] =
+            (d_pending_frames || !d_pending_output.empty()) ? 0 : d_nldpc;
+        return;
+    }
     if (d_output_mode == OM_MESSAGE) {
         unsigned int n_frames = noutput_items / d_kldpc_bytes;
         ninput_items_required[0] = n_frames * d_nldpc;
@@ -404,6 +419,125 @@ void ldpc_decoder_bb_impl::forecast(int noutput_items,
 const int DEFAULT_TRIALS = 25;
 #define FACTOR 2 // same factor used on the decoder implementation
 
+pmt::pmt_t ldpc_decoder_bb_impl::decode_batch(int batch_frames)
+{
+    const int trials = (d_max_trials == 0) ? DEFAULT_TRIALS : d_max_trials;
+    std::fill(d_soft + d_nldpc * batch_frames,
+              d_soft + d_nldpc * d_simd_size,
+              int8_t{ 127 });
+    const int count = decode(d_decoder.get(), d_aligned_buffer, d_soft, trials);
+    const int used_trials = count < 0 ? trials : trials - count;
+    d_total_trials += static_cast<uint64_t>(used_trials) * batch_frames;
+    if (count < 0) {
+        GR_LOG_DEBUG_LEVEL(1, "frame = {:d}, trials = {:d} (max)", d_frame_cnt, trials);
+    } else {
+        GR_LOG_DEBUG_LEVEL(1, "frame = {:d}, trials = {:d}", d_frame_cnt, used_trials);
+    }
+    d_pdu_meta = pmt::dict_add(
+        d_pdu_meta, pmt::mp("frame_cnt"), pmt::from_uint64(d_frame_cnt));
+    d_pdu_meta =
+        pmt::dict_add(d_pdu_meta, pmt::mp("simd_size"), pmt::from_long(batch_frames));
+    const auto decoded_llrs =
+        pdu::make_pdu_vector(types::byte_t,
+                             reinterpret_cast<const uint8_t*>(d_soft),
+                             d_nldpc * batch_frames);
+    message_port_pub(d_pdu_port_id, pmt::cons(d_pdu_meta, decoded_llrs));
+    d_frame_cnt += batch_frames;
+    if (!d_reference_export) {
+        return pmt::PMT_NIL;
+    }
+    auto meta = pmt::dict_add(
+        d_pdu_meta, pmt::mp("batch_converged"), pmt::from_bool(count >= 0));
+    meta = pmt::dict_add(meta, pmt::mp("batch_trials"), pmt::from_long(used_trials));
+    return pmt::cons(meta, decoded_llrs);
+}
+
+void ldpc_decoder_bb_impl::pack_batch(unsigned char* out, int batch_frames)
+{
+    const int output_size = d_output_mode ? d_kldpc_bytes : d_nldpc_bytes;
+    for (int blk = 0; blk < batch_frames; blk++) {
+        for (int j = 0; j < output_size; j++) {
+            *out = 0;
+            for (int k = 0; k < 8; k++) {
+                if (d_soft[(j * 8) + k + (blk * d_nldpc)] < 0) {
+                    *out |= 1 << (7 - k);
+                }
+            }
+            out++;
+        }
+    }
+}
+
+int ldpc_decoder_bb_impl::work_bounded_batch(int noutput_items,
+                                            int ninput_items,
+                                            const int8_t* in,
+                                            unsigned char* out)
+{
+    const int output_size = d_output_mode ? d_kldpc_bytes : d_nldpc_bytes;
+    if (d_pending_output.empty()) {
+        // A one-frame output_multiple also shrinks upstream scheduler buffers.
+        // Accumulate here rather than requiring an entire SIMD batch upstream.
+        const int frames = std::min(ninput_items / static_cast<int>(d_nldpc),
+                                    d_simd_size - d_pending_frames);
+        if (frames) {
+            if (!d_pending_frames) {
+                d_batch_started = std::chrono::steady_clock::now();
+            }
+            memcpy(d_soft + d_pending_frames * d_nldpc,
+                   in,
+                   frames * d_nldpc * sizeof(int8_t));
+            d_pending_frames += frames;
+            consume_each(frames * d_nldpc);
+        }
+        bool eof;
+        {
+            const auto input = detail()->input(0);
+            gr::thread::scoped_lock guard(*input->mutex());
+            eof = input->done();
+        }
+        const auto remaining = d_batch_started +
+                               std::chrono::milliseconds(d_max_batch_wait_ms) -
+                               std::chrono::steady_clock::now();
+        if (d_pending_frames < d_simd_size && !eof && remaining.count() > 0) {
+            if (frames) {
+                return 0;
+            }
+            // forecast(0 input) keeps TPB revisiting us. Sleep rather than spin,
+            // with a short cap so new frames and stop requests are noticed.
+            std::this_thread::sleep_for(
+                std::min(remaining,
+                         std::chrono::steady_clock::duration(
+                             std::chrono::milliseconds(10))));
+            return 0;
+        }
+        if (!d_pending_frames) {
+            return 0;
+        }
+        d_pending_reference = decode_batch(d_pending_frames);
+        d_pending_output.resize(d_pending_frames * output_size);
+        pack_batch(d_pending_output.data(), d_pending_frames);
+        d_pending_frames = 0;
+    }
+
+    const size_t produced =
+        std::min(static_cast<size_t>(noutput_items / output_size * output_size),
+                 d_pending_output.size() - d_pending_offset);
+    if (d_reference_export && d_pending_offset == 0) {
+        add_item_tag(0,
+                     nitems_written(0),
+                     pmt::intern("ldpc_reference"),
+                     d_pending_reference);
+    }
+    memcpy(out, d_pending_output.data() + d_pending_offset, produced);
+    d_pending_offset += produced;
+    if (d_pending_offset == d_pending_output.size()) {
+        d_pending_output.clear();
+        d_pending_offset = 0;
+        d_pending_reference = pmt::PMT_NIL;
+    }
+    return produced;
+}
+
 int ldpc_decoder_bb_impl::general_work(int noutput_items,
                                        gr_vector_int& ninput_items,
                                        gr_vector_const_void_star& input_items,
@@ -411,8 +545,9 @@ int ldpc_decoder_bb_impl::general_work(int noutput_items,
 {
     const int8_t* in = (const int8_t*)input_items[0];
     unsigned char* out = (unsigned char*)output_items[0];
-    const int CODE_LEN = d_ldpc->code_len();
-    const int trials = (d_max_trials == 0) ? DEFAULT_TRIALS : d_max_trials;
+    if (d_max_batch_wait_ms) {
+        return work_bounded_batch(noutput_items, ninput_items[0], in, out);
+    }
     int consumed = 0;
     int output_size = d_output_mode ? d_kldpc_bytes : d_nldpc_bytes;
     const int available_frames = std::min(ninput_items[0] / static_cast<int>(d_nldpc),
@@ -421,59 +556,19 @@ int ldpc_decoder_bb_impl::general_work(int noutput_items,
     for (int frame = 0; frame < available_frames;) {
         const int batch_frames = std::min(d_simd_size, available_frames - frame);
         memcpy(d_soft, in + consumed, d_nldpc * batch_frames * sizeof(int8_t));
-        std::fill(d_soft + d_nldpc * batch_frames,
-                  d_soft + d_nldpc * d_simd_size,
-                  int8_t{ 127 });
-
-        // LDPC Decoding
-        int count = decode(d_decoder.get(), d_aligned_buffer, d_soft, trials);
-        if (count < 0) {
-            d_total_trials += static_cast<uint64_t>(trials) * batch_frames;
-            GR_LOG_DEBUG_LEVEL(
-                1, "frame = {:d}, trials = {:d} (max)", d_frame_cnt, trials);
-        } else {
-            d_total_trials += static_cast<uint64_t>(trials - count) * batch_frames;
-            GR_LOG_DEBUG_LEVEL(
-                1, "frame = {:d}, trials = {:d}", d_frame_cnt, (trials - count));
-        }
-
-        // Send decoded LLRs so that the XFECFRAME demapper can refine its SNR estimate
-        d_pdu_meta = pmt::dict_add(
-            d_pdu_meta, pmt::mp("frame_cnt"), pmt::from_uint64(d_frame_cnt));
-        d_pdu_meta =
-            pmt::dict_add(d_pdu_meta, pmt::mp("simd_size"), pmt::from_long(batch_frames));
-        const auto decoded_llrs =
-            pdu::make_pdu_vector(types::byte_t,
-                                 reinterpret_cast<const uint8_t*>(d_soft),
-                                 d_nldpc * batch_frames);
-        message_port_pub(d_pdu_port_id, pmt::cons(d_pdu_meta, decoded_llrs));
+        const auto reference = decode_batch(batch_frames);
         if (d_reference_export) {
-            auto meta = pmt::dict_add(
-                d_pdu_meta, pmt::mp("batch_converged"), pmt::from_bool(count >= 0));
-            meta = pmt::dict_add(meta,
-                                 pmt::mp("batch_trials"),
-                                 pmt::from_long(count < 0 ? trials : trials - count));
             add_item_tag(0,
                          nitems_written(0) + uint64_t(frame) * output_size,
                          pmt::intern("ldpc_reference"),
-                         pmt::cons(meta, decoded_llrs));
+                         reference);
         }
 
         // Output bit-packed bytes with the hard decisions and with the MSB first
-        for (int blk = 0; blk < batch_frames; blk++) {
-            for (int j = 0; j < output_size; j++) {
-                *out = 0;
-                for (int k = 0; k < 8; k++) {
-                    if (d_soft[(j * 8) + k + (blk * CODE_LEN)] < 0) {
-                        *out |= 1 << (7 - k);
-                    }
-                }
-                out++;
-            }
-        }
+        pack_batch(out, batch_frames);
+        out += batch_frames * output_size;
 
         consumed += d_nldpc * batch_frames;
-        d_frame_cnt += batch_frames;
         frame += batch_frames;
     }
 

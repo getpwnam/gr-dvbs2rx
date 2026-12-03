@@ -36,6 +36,11 @@ public:
      * To avoid accidental use of raw pointers, dvbs2rx::ldpc_decoder_bb's constructor is
      * in a private implementation class. dvbs2rx::ldpc_decoder_bb::make is the public
      * interface for creating new instances.
+     *
+     * \param max_batch_wait_ms Zero retains full-SIMD batching until upstream
+     * EOF. Values 1..1000 allow complete partial batches on a still-open
+     * input. The wait starts with the first complete frame; flushing is
+     * scheduler-bound, not a hard real-time deadline.
      */
     static sptr make(dvb_standard_t standard,
                      dvb_framesize_t framesize,
@@ -44,7 +49,8 @@ public:
                      dvb_outputmode_t outputmode,
                      dvb_infomode_t infomode,
                      int max_trials,
-                     int debug_level = 0);
+                     int debug_level = 0,
+                     int max_batch_wait_ms = 0);
 
     /*!
      * \brief Get the average number of LDPC decoding iterations per frame.
