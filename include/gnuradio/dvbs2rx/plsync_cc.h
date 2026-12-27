@@ -143,8 +143,8 @@ public:
      * 16 detected headers for this code). Each observation includes symbol_offset
      * (the SOF on the input symbol stream), correlation (normalized coherent match
      * to the chosen PLS codeword, 0 to 1), source_sof if tracked by the optional
-     * coordinate input, and symbols_to_next_sof if another SOF was detected. The
-     * spacing is a measurement, not a declared frame length.
+     * coordinate input (which may be negative), and symbols_to_next_sof if another
+     * SOF was detected. The spacing is a measurement, not a declared frame length.
      * Inferred decisions come from expected boundaries without a correlation peak.
      * Neither category proves a nonstandard encoding.
      */

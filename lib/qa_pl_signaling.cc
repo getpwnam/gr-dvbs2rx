@@ -76,6 +76,16 @@ BOOST_AUTO_TEST_CASE(test_plsc_round_trip)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_reed_muller_subset_ignores_disabled_zero_scores)
+{
+    reed_muller decoder({ 119 });
+    std::vector<float> soft(PLSC_LEN);
+    reed_muller::default_euclidean_map(soft.data(), decoder.encode(119));
+    for (auto& sample : soft)
+        sample = -sample;
+    BOOST_CHECK_EQUAL(decoder.decode(soft.data()), 119);
+}
+
 BOOST_AUTO_TEST_CASE(test_plsc_parsing)
 {
     plsc_encoder encoder;

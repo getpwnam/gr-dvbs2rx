@@ -40,6 +40,20 @@ plsync_cc::sptr plsync_cc::make(int gold_code,
                                                          pls_filter_hi));
 }
 
+void plsync_cc_impl::reset_frequency_tracking()
+{
+    d_freq_sync->reset();
+    for (auto* frame : { &d_curr_frame_info, &d_next_frame_info }) {
+        frame->coarse_est_available = false;
+        frame->fine_est_available = false;
+        frame->coarse_corrected = false;
+        frame->coarse_foffset = 0;
+        frame->fine_foffset = 0;
+    }
+    d_psk_payload_tracking = false;
+    d_frequency_reset_pending = false;
+}
+
 
 /*
  * The private constructor
@@ -253,7 +267,7 @@ pmt::pmt_t plsync_cc_impl::get_unknown_pls()
             entry = pmt::dict_add(entry,
                                   pmt::intern("correlation"),
                                   pmt::from_double(observation.correlation));
-            if (std::isfinite(observation.source_sof) && observation.source_sof >= 0)
+            if (std::isfinite(observation.source_sof))
                 entry = pmt::dict_add(entry,
                                       pmt::intern("source_sof"),
                                       pmt::from_double(observation.source_sof));
@@ -297,7 +311,9 @@ void plsync_cc_impl::record_unknown_pls(bool detected)
                 stats.observations.push_back(
                     { current.abs_sof_idx,
                       d_freq_sync->plsc_correlation(current.pls.plsc),
-                      current.source_sof_available ? current.source_sof_idx : -1 });
+                    current.source_sof_available
+                        ? current.source_sof_idx
+                        : std::numeric_limits<double>::quiet_NaN() });
         } else {
             stats.inferred_count++;
         }
@@ -660,6 +676,10 @@ void plsync_cc_impl::handle_plheader(uint64_t abs_sof_idx,
     const bool was_coarse_corrected = frame_info.coarse_corrected; // last state
     const bool est_coarse_with_full_plheader =
         was_coarse_corrected || !d_plsc_decoder_enabled;
+    const bool reacquiring_header = d_reacquiring;
+    const double reacquisition_foffset =
+        reacquiring_header ? d_freq_sync->estimate_sof_frequency(p_plheader)
+                           : std::numeric_limits<double>::quiet_NaN();
     bool new_coarse_est;
     if (!est_coarse_with_full_plheader) {
         new_coarse_est = d_freq_sync->estimate_coarse(p_plheader, false /* SOF only */);
@@ -675,7 +695,8 @@ void plsync_cc_impl::handle_plheader(uint64_t abs_sof_idx,
     if (d_plsc_decoder_enabled) {
         /* First, de-rotate the PLHEADER's pi/2 BPSK symbols. Run the derotation in
          * open-loop mode while the external de-rotator block is not adjusted yet. */
-        d_freq_sync->derotate_plheader(p_plheader, !d_closed_loop);
+        d_freq_sync->derotate_plheader(
+            p_plheader, !d_closed_loop || reacquiring_header, reacquisition_foffset);
         const gr_complex* p_pp_plheader = d_freq_sync->get_plheader();
 
         /* Decode the de-rotated PLHEADER */
@@ -716,11 +737,18 @@ void plsync_cc_impl::handle_plheader(uint64_t abs_sof_idx,
     const bool payload_tracking = !frame_info.pls.has_pilots &&
                                   frame_info.pls.n_mod >= 2 &&
                                   frame_info.pls.n_mod <= 5 && d_psk_payload_tracking;
-    if (d_locked && !payload_tracking && !frame_info.coarse_corrected && new_coarse_est &&
-        frame_info.pls.has_known_geometry() && !frame_info.pls.dummy_frame) {
+    const bool schedule_reacquisition =
+        reacquiring_header && !payload_tracking &&
+        frame_info.pls.has_known_geometry() && !frame_info.pls.dummy_frame &&
+        std::isfinite(reacquisition_foffset);
+    const bool schedule_locked =
+        d_locked && !payload_tracking && !frame_info.coarse_corrected && new_coarse_est &&
+        frame_info.pls.has_known_geometry() && !frame_info.pls.dummy_frame;
+    if (schedule_reacquisition || schedule_locked) {
         control_rotator_freq(abs_sof_idx,
                              frame_info.pls.plframe_len,
-                             frame_info.coarse_foffset,
+                             schedule_reacquisition ? reacquisition_foffset
+                                                    : frame_info.coarse_foffset,
                              false /* reference is the current frame */);
     }
 
@@ -1001,14 +1029,8 @@ int plsync_cc_impl::general_work(int noutput_items,
                 const bool was_locked = d_locked;
                 d_locked = d_frame_sync->is_locked();
                 if (was_locked && !d_locked) {
-                    d_freq_sync->reset();
-                    for (auto* frame : { &d_curr_frame_info, &d_next_frame_info }) {
-                        frame->coarse_est_available = false;
-                        frame->fine_est_available = false;
-                        frame->coarse_corrected = false;
-                        frame->coarse_foffset = 0;
-                        frame->fine_foffset = 0;
-                    }
+                    reset_frequency_tracking();
+                    d_reacquiring = true;
                 }
                 if (!d_locked)
                     d_psk_payload_tracking = false;
@@ -1067,12 +1089,24 @@ int plsync_cc_impl::general_work(int noutput_items,
                     d_source_coord_history.size() == PLHEADER_LEN;
                 const double source_sof_idx =
                     source_sof_available ? d_source_coord_history.front() : 0.0;
+                const bool locked_before_header = d_locked;
                 handle_plheader(abs_sof_idx,
                                 source_sof_idx,
                                 source_sof_available,
                                 d_frame_sync->get_plheader(),
                                 d_next_frame_info);
                 d_locked = d_frame_sync->is_locked();
+                if (locked_before_header && !d_locked) {
+                    if (d_curr_frame_info.pls.has_known_geometry() &&
+                        !d_curr_frame_info.pls.dummy_frame) {
+                        d_frequency_reset_pending = true;
+                    } else {
+                        reset_frequency_tracking();
+                    }
+                    d_reacquiring = true;
+                } else if (d_locked) {
+                    d_reacquiring = false;
+                }
                 if (!d_curr_frame_info.pls.has_known_geometry() ||
                     !d_next_frame_info.pls.has_known_geometry())
                     record_unknown_pls(detected);
@@ -1162,6 +1196,10 @@ int plsync_cc_impl::general_work(int noutput_items,
                                d_next_frame_info);
             assert(n_produced <= noutput_items);
             full_output = n_produced == noutput_items;
+            if (d_frequency_reset_pending &&
+                d_payload_state == payload_state_t::searching) {
+                reset_frequency_tracking();
+            }
         }
     }
 

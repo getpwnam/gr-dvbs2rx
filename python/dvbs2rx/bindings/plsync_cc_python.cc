@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(plsync_cc.h)                                               */
-/* BINDTOOL_HEADER_FILE_HASH(42f0a9354774855286066bc4a87ed097)                     */
+/* BINDTOOL_HEADER_FILE_HASH(618f30fa1347d9245b60173b78507142)                     */
 /***********************************************************************************/
 
 #include <pybind11/chrono.h>

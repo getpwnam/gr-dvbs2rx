@@ -226,7 +226,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
         plsync = plsync_cc(0, 1, 1.0, 0, True, False, (1 << 64) - 1,
                            (1 << 64) - 1)
         sink = blocks.vector_sink_c()
-        self.tb.connect(blocks.vector_source_c(symbols), plsync, sink)
+        self.tb.connect(blocks.vector_source_c(symbols), plsync)
+        self.tb.connect(plsync, sink)
         self.tb.run(max_noutput_items=450)
         return plsync, sink, pmt.to_python(plsync.get_unknown_pls())
 
@@ -282,6 +283,78 @@ class qa_plsync_cc(gr_unittest.TestCase):
         self.assertEqual(snapshot[119]["detected_count"], 20)
         self.assertEqual(len(snapshot[119]["observations"]), 16)
 
+    def test_inferred_reserved_header_drops_lock_without_payload(self):
+        standard, modcod, short_frame, _ = get_test_plframe(False)
+        unknown = list(
+            make_plheader(standard[:26], 0xe7f415a03ad4446c) + (0j,) * 4910
+        )
+        rng = np.random.RandomState(7)
+        unknown[:26] = np.exp(2j * np.pi * rng.random_sample(26))
+        for index in range(4):
+            unknown[26 + (2 * index) + 1] *= -1
+        symbols = tuple(standard) * 4 + tuple(unknown)
+        plsync, sink, snapshot = self._observe(symbols)
+
+        self.assertIn(119, snapshot)
+        self.assertGreater(snapshot[119]["inferred_count"], 0)
+        self.assertEqual(snapshot[119]["detected_count"], 0)
+        tags = [
+            tag for tag in sink.tags()
+            if pmt.symbol_to_string(tag.key) == "XFECFRAME"
+        ]
+        self.assertGreaterEqual(len(tags), 2)
+        self.assertTrue(all(
+            pmt.to_long(pmt.car(tag.value)) == modcod
+            and pmt.to_bool(pmt.cdr(tag.value)) == short_frame
+            for tag in tags
+        ))
+        self.assertFalse(plsync.get_locked())
+
+    def test_standard_frames_reacquire_after_inferred_reserved_header(self):
+        standard, modcod, short_frame, _ = get_test_plframe(False)
+        unknown = list(
+            make_plheader(standard[:26], 0xe7f415a03ad4446c) + (0j,) * 4910
+        )
+        rng = np.random.RandomState(7)
+        unknown[:26] = np.exp(2j * np.pi * rng.random_sample(26))
+        for index in range(4):
+            unknown[26 + (2 * index) + 1] *= -1
+        symbols = (
+            tuple(standard) * 4
+            + tuple(unknown)
+            + tuple(standard) * 4
+        )
+        plsync, sink, snapshot = self._observe(symbols)
+
+        self.assertGreater(snapshot[119]["inferred_count"], 0)
+        tags = [
+            tag for tag in sink.tags()
+            if pmt.symbol_to_string(tag.key) == "XFECFRAME"
+        ]
+        self.assertGreaterEqual(len(tags), 2)
+        self.assertTrue(all(
+            pmt.to_long(pmt.car(tag.value)) == modcod
+            and pmt.to_bool(pmt.cdr(tag.value)) == short_frame
+            for tag in tags
+        ))
+        self.assertTrue(plsync.get_locked())
+
+    def test_unknown_pls_observation_preserves_negative_source_coordinate(self):
+        standard, _, _, _ = get_test_plframe(False)
+        unknown = (
+            make_plheader(standard[:26], 0xe7f415a03ad4446c) + (0j,) * 4910
+        )
+        self._run_flowgraph(
+            1,
+            source_coordinates=True,
+            source_coord_start=-1000.25,
+            symbol_sequence=unknown * 2,
+        )
+        snapshot = pmt.to_python(self.plsync.get_unknown_pls())
+        coordinate = snapshot[119]["observations"][0]["source_sof"]
+        self.assertLess(coordinate, 0)
+        self.assertAlmostEqual(coordinate, -1000.25)
+
     def _run_flowgraph(self,
                        nframes,
                        freq_offset=0,
@@ -291,7 +364,9 @@ class qa_plsync_cc(gr_unittest.TestCase):
                        pilots=False,
                        debug_tags=True,
                        source_coordinates=False,
-                       pilot_sequence=None):
+                       pilot_sequence=None,
+                       symbol_sequence=None,
+                       source_coord_start=1000.25):
         """Set up and run the flowgraph to completion
 
         Args:
@@ -306,6 +381,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
             debug_tags (bool): Wether to debug the XFECFRAME tags.
             source_coordinates (bool): Whether to provide source coordinates.
             pilot_sequence (list): Optional per-frame pilot settings.
+            symbol_sequence (tuple): Optional complete symbol stream override.
+            source_coord_start (float): First value in the coordinate stream.
 
         Returns:
             (list) List of tags collected by the Tag Debug block if
@@ -323,7 +400,9 @@ class qa_plsync_cc(gr_unittest.TestCase):
         # --- Input ---
         self._set_test_plframe(pilots)
         in_syms = replicate_plframes(nframes, self.plframe)
-        if pilot_sequence is not None:
+        if symbol_sequence is not None:
+            in_syms = tuple(symbol_sequence)
+        elif pilot_sequence is not None:
             frames = [
                 get_test_plframe(enabled, self.tx_gold_code)[0]
                 for enabled in pilot_sequence
@@ -342,7 +421,6 @@ class qa_plsync_cc(gr_unittest.TestCase):
         # samples unprocessed, make sure they are zero-padding samples.
         in_syms += tuple(np.zeros(100))
         if source_coordinates:
-            source_coord_start = 1000.25
             source_coord_step = 2.0
             source_coords = tuple(source_coord_start + (source_coord_step * i)
                                   for i in range(len(in_syms)))
@@ -619,6 +697,32 @@ class qa_plsync_cc(gr_unittest.TestCase):
                           [(self.modcod, self.short_frame),
                            (self.modcod, self.short_frame)],
                           [0, self.xfecframe_len])
+
+    def test_closed_loop_reacquires_pls_with_residual_carrier(self):
+        standard, modcod, short_frame, _ = get_test_plframe(False)
+        unknown = (
+            make_plheader(standard[:26], 0xe7f415a03ad4446c) + (0j,) * 4910
+        )
+        frames = tuple(standard) * 4 + unknown + tuple(standard) * 4
+        symbols = list(frames + tuple(standard[:90]))
+        shift_start = (4 * len(standard)) + 90
+        for index in range(shift_start, len(symbols)):
+            symbols[index] *= np.exp(2j * pi * 0.01 * (index - shift_start))
+
+        tags = self._run_flowgraph(1,
+                                   closed_loop=True,
+                                   symbol_sequence=symbols)
+        xfecframes = [
+            tag for tag in tags
+            if pmt.eq(tag.key, pmt.intern("XFECFRAME"))
+        ]
+        self.assertGreaterEqual(len(xfecframes), 6)
+        self.assertTrue(all(
+            pmt.to_long(pmt.car(tag.value)) == modcod
+            and pmt.to_bool(pmt.cdr(tag.value)) == short_frame
+            for tag in xfecframes
+        ))
+        self.assertEqual(self.plsync.get_frame_count(), len(xfecframes))
 
     def test_non_plheader_qpsk(self):
         """Test random sequence of noisy QPSK symbols

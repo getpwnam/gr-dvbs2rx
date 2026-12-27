@@ -101,6 +101,8 @@ private:
 
     /* State */
     bool d_locked; /**< Whether the frame timing is locked */
+    bool d_reacquiring = false;
+    bool d_frequency_reset_pending = false;
     bool d_psk_payload_tracking = false;
     bool d_closed_loop; /**< Whether any freq. correction has been applied to the
                            external rotator. False while still waiting for the first
@@ -166,6 +168,7 @@ private:
     void handle_tags(int ninput_items);
 
     void record_unknown_pls(bool detected);
+    void reset_frequency_tracking();
 
     /**
      * @brief Send new frequency correction to the upstream rotator.
