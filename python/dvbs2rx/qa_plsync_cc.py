@@ -367,7 +367,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
                        source_coordinates=False,
                        pilot_sequence=None,
                        symbol_sequence=None,
-                       source_coord_start=1000.25):
+                       source_coord_start=1000.25,
+                       rotator_buffer_size=1024):
         """Set up and run the flowgraph to completion
 
         Args:
@@ -384,6 +385,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
             pilot_sequence (list): Optional per-frame pilot settings.
             symbol_sequence (tuple): Optional complete symbol stream override.
             source_coord_start (float): First value in the coordinate stream.
+            rotator_buffer_size (int): Maximum output buffer size for the
+                closed-loop frequency correction rotator.
 
         Returns:
             (list) List of tags collected by the Tag Debug block if
@@ -456,9 +459,7 @@ class qa_plsync_cc(gr_unittest.TestCase):
         phase_rot = 2 * pi * freq_offset
         chan_rot = rotator_cc(phase_rot)  # channel rotation
         freq_corr_rot = rotator_cc(0, True)  # frequency correction
-        # Restrict the rotator output buffer to reduce the chances of missing
-        # the frequency corrections published via message port.
-        freq_corr_rot.set_max_output_buffer(1024)
+        freq_corr_rot.set_max_output_buffer(rotator_buffer_size)
         noise = analog.noise_source_c(analog.GR_GAUSSIAN, noise_std, 1)
         nadder = blocks.add_cc()
         self.plsync = plsync = plsync_cc(self.gold_code, self.freq_est_period,
@@ -699,7 +700,7 @@ class qa_plsync_cc(gr_unittest.TestCase):
                            (self.modcod, self.short_frame)],
                           [0, self.xfecframe_len])
 
-    def test_closed_loop_reacquires_pls_with_residual_carrier(self):
+    def test_closed_loop_reacquires_pls_with_dropped_rotator_updates(self):
         standard, modcod, short_frame, _ = get_test_plframe(False)
         unknown = (
             make_plheader(standard[:26], 0xe7f415a03ad4446c) + (0j,) * 4910
@@ -712,6 +713,7 @@ class qa_plsync_cc(gr_unittest.TestCase):
 
         tags = self._run_flowgraph(1,
                                    closed_loop=True,
+                                   rotator_buffer_size=100000,
                                    symbol_sequence=symbols)
         xfecframes = [
             tag for tag in tags

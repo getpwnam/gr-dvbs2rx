@@ -759,6 +759,10 @@ void plsync_cc_impl::handle_plheader(uint64_t abs_sof_idx,
     // Estimate also the PLHEADER phase and save for later
     frame_info.plheader_phase =
         d_freq_sync->estimate_plheader_phase(p_plheader, frame_info.pls.plsc);
+
+    if (reacquiring_header && d_locked && frame_info.pls.has_known_geometry() &&
+        std::abs(reacquisition_foffset) < fine_foffset_corr_range)
+        d_reacquiring = false;
 }
 
 int plsync_cc_impl::handle_payload(int noutput_items,
@@ -1104,8 +1108,6 @@ int plsync_cc_impl::general_work(int noutput_items,
                         reset_frequency_tracking();
                     }
                     d_reacquiring = true;
-                } else if (d_locked) {
-                    d_reacquiring = false;
                 }
                 if (!d_curr_frame_info.pls.has_known_geometry() ||
                     !d_next_frame_info.pls.has_known_geometry())
