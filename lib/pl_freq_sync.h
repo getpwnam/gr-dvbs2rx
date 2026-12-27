@@ -14,6 +14,7 @@
 #include <gnuradio/dvbs2rx/api.h>
 #include <gnuradio/gr_complex.h>
 #include <volk/volk_alloc.hh>
+#include <limits>
 
 const double fine_foffset_corr_range = 3.3875e-4;
 /* The pilot-mode fine frequency offset estimate is based on the phase difference
@@ -138,6 +139,9 @@ private:
     float estimate_phase_data_aided(const gr_complex* in,
                                     const gr_complex* expected,
                                     unsigned int len);
+    double estimate_frequency_data_aided(const gr_complex* in,
+                                         const gr_complex* expected,
+                                         unsigned int len);
 
 public:
     void reset();
@@ -147,6 +151,7 @@ public:
 
     /** Estimate a frame-local carrier slope without changing periodic estimator state. */
     double estimate_plheader_frequency(const gr_complex* in, uint8_t plsc);
+    double estimate_sof_frequency(const gr_complex* in);
 
     bool estimate_psk_payload_frequency(const gr_complex* payload,
                                         unsigned int length,
@@ -203,6 +208,8 @@ public:
      * phase estimation can be fully data-aided.
      */
     float estimate_plheader_phase(const gr_complex* in, uint8_t plsc);
+
+    float plsc_correlation(uint8_t plsc) const;
 
     /**
      * \brief Estimate the average phase of a pilot block.
@@ -279,6 +286,8 @@ public:
      * assumed the most recent frequency offset estimate is still uncorrected
      * and disturbing the input PLHEADER, so this method attempts to compensate
      * for this frequency offset when derotating the PLHEADER.
+     * \param open_loop_foffset Optional finite frame-local frequency estimate
+     * used instead of the accumulated coarse or fine estimate.
      *
      * \note The de-rotated PLHEADER is saved internally and can be accessed
      * using the `get_plheader()` method.
@@ -293,7 +302,9 @@ public:
      * offset estimates being valid and switch to the usual closed-loop operation, while
      * sending the frequency offset estimates to the external rotator block.
      */
-    void derotate_plheader(const gr_complex* in, bool open_loop = false);
+    void derotate_plheader(const gr_complex* in,
+                           bool open_loop = false,
+                           double open_loop_foffset = std::numeric_limits<double>::quiet_NaN());
 
     /**
      * \brief Get the last PLHEADER phase estimate.

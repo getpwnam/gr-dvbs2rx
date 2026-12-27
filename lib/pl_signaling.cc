@@ -25,6 +25,11 @@ void pls_info_t::parse(uint8_t dec_plsc)
     dummy_frame = modcod == 0;
     has_pilots &= !dummy_frame; // a dummy frame cannot have pilots
 
+    if (!has_known_geometry()) {
+        n_mod = n_slots = n_pilots = plframe_len = payload_len = xfecframe_len = 0;
+        return;
+    }
+
     /* Number of bits per constellation symbol and PLFRAME slots */
     if (modcod >= 1 && modcod <= 11) {
         n_mod = 2;

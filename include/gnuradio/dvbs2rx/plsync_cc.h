@@ -35,7 +35,8 @@ namespace dvbs2rx {
  * or variable coding and modulation (ACM/VCM) mode, the filter can be configured to allow
  * multiple PLS values, including all of them. In this case, since the output XFECFRAMEs
  * can vary in length and format, this block tags the first sample of each output
- * XFECFRAME with the frame's PLS information.
+ * XFECFRAME with the frame's PLS information. Reserved DVB-S2 codes in the filter
+ * participate in PLS decoding but never produce an XFECFRAME.
  */
 class DVBS2RX_API plsync_cc : virtual public gr::block
 {
@@ -134,6 +135,20 @@ public:
      * \return (uint64_t) Dummy frame count.
      */
     virtual uint64_t get_dummy_count() = 0;
+
+    /*!
+     * \brief Snapshot of reserved DVB-S2 PLS decisions, keyed by raw PLS code.
+     *
+     * Each entry contains detected_count, inferred_count, and observations (the first
+     * 16 detected headers for this code). Each observation includes symbol_offset
+     * (the SOF on the input symbol stream), correlation (normalized coherent match
+     * to the chosen PLS codeword, 0 to 1), source_sof if tracked by the optional
+     * coordinate input (which may be negative), and symbols_to_next_sof if another
+     * SOF was detected. The spacing is a measurement, not a declared frame length.
+     * Inferred decisions come from expected boundaries without a correlation peak.
+     * Neither category proves a nonstandard encoding.
+     */
+    virtual pmt::pmt_t get_unknown_pls() = 0;
 
     /*!
      * \brief Get normalized coherent correlation of descrambled pilot symbols.

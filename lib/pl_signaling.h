@@ -15,7 +15,6 @@
 #include <gnuradio/dvbs2rx/api.h>
 #include <gnuradio/gr_complex.h>
 #include <volk/volk_alloc.hh>
-#include <cstring>
 
 namespace gr {
 namespace dvbs2rx {
@@ -54,6 +53,7 @@ public:
 };
 
 struct DVBS2RX_API pls_info_t {
+    static constexpr uint8_t first_unknown_plsc = 29 << 2;
     uint8_t plsc = 0;            /**< Raw PLSC value */
     uint8_t modcod = 0;          /**< MODCOD of the decoded PLSC */
     bool short_fecframe = false; /**< Whether the FECFRAME size is short */
@@ -69,13 +69,7 @@ struct DVBS2RX_API pls_info_t {
     pls_info_t(uint8_t dec_plsc) { parse(dec_plsc); }
     void parse(uint8_t dec_plsc);
     void parse(uint8_t _modcod, bool _short_fecframe, bool _has_pilots);
-    pls_info_t& operator=(const pls_info_t& other)
-    {
-        if (other.plsc != plsc) {
-            memcpy(this, &other, sizeof(pls_info_t));
-        }
-        return *this;
-    }
+    bool has_known_geometry() const { return plsc < first_unknown_plsc; }
 };
 
 /**

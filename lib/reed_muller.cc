@@ -11,6 +11,7 @@
 #include <volk/volk.h>
 #include <algorithm>
 #include <numeric>
+#include <stdexcept>
 
 namespace gr {
 namespace dvbs2rx {
@@ -45,6 +46,8 @@ reed_muller::reed_muller(std::vector<uint8_t>&& enabled_codewords,
       d_euclidean_img_lut(n_plsc_codewords * PLSC_LEN),
       d_dot_prod_buf(n_plsc_codewords)
 {
+    if (d_enabled_codewords.empty())
+        throw std::runtime_error("At least one codeword must be enabled");
     auto it_max =
         std::max_element(d_enabled_codewords.begin(), d_enabled_codewords.end());
     if (*it_max >= n_plsc_codewords) {
@@ -204,9 +207,12 @@ uint8_t reed_muller::decode(const float* soft_dec)
         const float* p_euclidean_img = d_euclidean_img_lut.data() + (i * 64);
         volk_32f_x2_dot_prod_32f(&d_dot_prod_buf[i], soft_dec, p_euclidean_img, 64);
     }
-    uint32_t argmax;
-    volk_32f_index_max_32u(&argmax, d_dot_prod_buf.data(), n_plsc_codewords);
-    return (uint8_t)argmax;
+    uint8_t argmax = d_enabled_codewords.front();
+    for (uint8_t i : d_enabled_codewords) {
+        if (d_dot_prod_buf[i] > d_dot_prod_buf[argmax])
+            argmax = i;
+    }
+    return argmax;
 }
 
 } // namespace dvbs2rx

@@ -76,6 +76,16 @@ BOOST_AUTO_TEST_CASE(test_plsc_round_trip)
     }
 }
 
+BOOST_AUTO_TEST_CASE(test_reed_muller_subset_ignores_disabled_zero_scores)
+{
+    reed_muller decoder({ 119 });
+    std::vector<float> soft(PLSC_LEN);
+    reed_muller::default_euclidean_map(soft.data(), decoder.encode(119));
+    for (auto& sample : soft)
+        sample = -sample;
+    BOOST_CHECK_EQUAL(decoder.decode(soft.data()), 119);
+}
+
 BOOST_AUTO_TEST_CASE(test_plsc_parsing)
 {
     plsc_encoder encoder;
@@ -94,6 +104,13 @@ BOOST_AUTO_TEST_CASE(test_plsc_parsing)
                 BOOST_CHECK_EQUAL(info.modcod, modcod);
                 BOOST_CHECK_EQUAL(info.short_fecframe, short_fecframe);
                 BOOST_CHECK_EQUAL(info.has_pilots, has_pilots);
+                if (modcod >= 29) {
+                    BOOST_CHECK(!info.has_known_geometry());
+                    BOOST_CHECK(!info.dummy_frame);
+                    BOOST_CHECK_EQUAL(info.plframe_len, 0);
+                    BOOST_CHECK_EQUAL(info.payload_len, 0);
+                    BOOST_CHECK_EQUAL(info.xfecframe_len, 0);
+                }
             }
         }
     }
@@ -108,6 +125,8 @@ BOOST_AUTO_TEST_CASE(test_plsc_parsing)
             BOOST_CHECK_EQUAL(info.modcod, modcod);
             BOOST_CHECK_EQUAL(info.short_fecframe, short_fecframe);
             BOOST_CHECK_EQUAL(info.has_pilots, false); // false regardless
+            BOOST_CHECK(info.dummy_frame);
+            BOOST_CHECK_EQUAL(info.plframe_len, 3330);
         }
     }
 }

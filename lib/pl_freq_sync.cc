@@ -17,6 +17,7 @@
 #include <gnuradio/fft/fft.h>
 #include <gnuradio/math.h>
 #include <boost/format.hpp>
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
@@ -125,13 +126,26 @@ void freq_sync::shift_frequency_reference(double normalized_shift)
 
 double freq_sync::estimate_plheader_frequency(const gr_complex* in, uint8_t plsc)
 {
+    return estimate_frequency_data_aided(
+        in, &plheader_conj[plsc * PLHEADER_LEN], PLHEADER_LEN);
+}
+
+double freq_sync::estimate_sof_frequency(const gr_complex* in)
+{
+    return estimate_frequency_data_aided(in, plheader_conj.data(), SOF_LEN);
+}
+
+double freq_sync::estimate_frequency_data_aided(const gr_complex* in,
+                                                const gr_complex* expected,
+                                                unsigned int len)
+{
     volk_32fc_x2_multiply_32fc(
-        pilot_mod_rm.data(), in, &plheader_conj[plsc * PLHEADER_LEN], PLHEADER_LEN);
+        pilot_mod_rm.data(), in, expected, len);
     double phase = 0;
     double weighted_phase = 0;
     double weight_sum = 0;
-    const double midpoint = (PLHEADER_LEN - 1) / 2.0;
-    for (unsigned int i = 0; i < PLHEADER_LEN; ++i) {
+    const double midpoint = (len - 1) / 2.0;
+    for (unsigned int i = 0; i < len; ++i) {
         if (i)
             phase += std::arg(pilot_mod_rm[i] * std::conj(pilot_mod_rm[i - 1]));
         const double weight = i - midpoint;
@@ -328,6 +342,20 @@ float freq_sync::estimate_plheader_phase(const gr_complex* in, uint8_t plsc)
         in, &plheader_conj[plsc * PLHEADER_LEN], PLHEADER_LEN);
 }
 
+float freq_sync::plsc_correlation(uint8_t plsc) const
+{
+    const auto* reference = plheader_conj.data() + plsc * PLHEADER_LEN;
+    double dot = 0;
+    double power = 0;
+    for (int i = SOF_LEN; i < PLHEADER_LEN; ++i) {
+        dot += (pp_plheader[i] * reference[i]).real();
+        power += std::norm(pp_plheader[i]);
+    }
+    return std::isfinite(power) && power > 0
+               ? std::clamp(dot / std::sqrt(PLSC_LEN * power), 0.0, 1.0)
+               : 0;
+}
+
 float freq_sync::estimate_pilot_phase(const gr_complex* in, int i_blk)
 {
     // Validate the pilot block index
@@ -451,7 +479,9 @@ bool freq_sync::estimate_fine_pilotless_mode(float curr_plheader_phase,
     return true;
 }
 
-void freq_sync::derotate_plheader(const gr_complex* in, bool open_loop)
+void freq_sync::derotate_plheader(const gr_complex* in,
+                                  bool open_loop,
+                                  double open_loop_foffset)
 {
     if (open_loop) {
         /* Frequency correction (open-loop mode only)
@@ -507,9 +537,11 @@ void freq_sync::derotate_plheader(const gr_complex* in, bool open_loop)
          * this derotation is negligible in closed-loop, assuming the frequency correction
          * eventually converges to an accurate value.
          **/
-        const float phase_inc = (coarse_corrected && fine_est_ready)
-                                    ? (2.0 * GR_M_PI * fine_foffset)
-                                    : (2.0 * GR_M_PI * coarse_foffset);
+        const double frequency =
+            std::isfinite(open_loop_foffset)
+                ? open_loop_foffset
+                : ((coarse_corrected && fine_est_ready) ? fine_foffset : coarse_foffset);
+        const float phase_inc = 2.0 * GR_M_PI * frequency;
         gr_complex phasor = gr_expj(-phase_inc);
         gr_complex phasor_0 = gr_expj(0);
 
