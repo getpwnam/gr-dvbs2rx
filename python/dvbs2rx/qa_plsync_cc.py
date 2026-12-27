@@ -339,7 +339,8 @@ class qa_plsync_cc(gr_unittest.TestCase):
         ))
         self.assertTrue(plsync.get_locked())
 
-    def test_unknown_pls_observation_preserves_negative_source_coordinate(self):
+    def test_unknown_pls_observation_preserves_negative_source_coordinate(
+            self):
         standard, _, _, _ = get_test_plframe(False)
         unknown = (
             make_plheader(standard[:26], 0xe7f415a03ad4446c) + (0j,) * 4910
