@@ -26,6 +26,13 @@ EXPJ225 = (-SQRT2_2 - JSQRT2_2)
 EXPJ315 = (+SQRT2_2 - JSQRT2_2)
 
 
+def make_plheader(sof, scrambled_codeword):
+    constellations = ((EXPJ45, EXPJ225), (EXPJ135, EXPJ315))
+    return sof + tuple(
+        constellations[i % 2][(scrambled_codeword >> (63 - i)) & 1]
+        for i in range(64))
+
+
 def gold_sequence(gold_code, length):
 
     def parity(value, mask):
@@ -214,6 +221,66 @@ class qa_plsync_cc(gr_unittest.TestCase):
 
     def tearDown(self):
         self.tb = None
+
+    def _observe(self, symbols):
+        plsync = plsync_cc(0, 1, 1.0, 0, True, False, (1 << 64) - 1,
+                           (1 << 64) - 1)
+        sink = blocks.vector_sink_c()
+        self.tb.connect(blocks.vector_source_c(symbols), plsync, sink)
+        self.tb.run(max_noutput_items=450)
+        return plsync, sink, pmt.to_python(plsync.get_unknown_pls())
+
+    def test_reserved_pls_between_standard_frames(self):
+        standard, modcod, short_frame, slots = get_test_plframe(False)
+        sof = standard[:26]
+        dummy = make_plheader(sof, 0x719d83c953422dfa) + (0j, ) * 3240
+        # DVB-S2 scrambled PLSC words for 119 and 124; their payload lengths
+        # deliberately do not match any of the reserved-code dummy assumptions.
+        unknown = make_plheader(sof, 0xe7f415a03ad4446c) + (0j, ) * 4909
+        long_unknown = make_plheader(sof, 0x4d5e40f5907e1139) + (0j, ) * 41910
+        symbols = (dummy + standard + unknown * 2 + long_unknown +
+                   standard * 2 + unknown)
+        plsync, sink, snapshot = self._observe(symbols)
+
+        self.assertEqual(plsync.get_frame_count(), 3)
+        self.assertEqual(plsync.get_dummy_count(), 1)
+        self.assertEqual(len(sink.data()), 3 * slots * 90)
+        tags = [
+            tag for tag in sink.tags()
+            if pmt.symbol_to_string(tag.key) == "XFECFRAME"
+        ]
+        self.assertEqual([tag.offset for tag in tags],
+                         [i * slots * 90 for i in range(3)])
+        for tag in tags:
+            self.assertEqual(pmt.to_long(pmt.car(tag.value)), modcod)
+            self.assertEqual(pmt.to_bool(pmt.cdr(tag.value)), short_frame)
+
+        stats = snapshot[119]
+        self.assertEqual(stats["detected_count"], 3)
+        observations = stats["observations"]
+        offsets = (len(dummy) + len(standard),
+                   len(dummy) + len(standard) + len(unknown),
+                   len(symbols) - len(unknown))
+        self.assertEqual(len(observations), len(offsets))
+        for entry, offset in zip(observations, offsets):
+            self.assertEqual(entry["symbol_offset"], offset)
+            self.assertGreater(entry["correlation"], 0.99)
+        self.assertEqual(
+            [entry.get("symbols_to_next_sof") for entry in observations],
+            [len(unknown), len(unknown), None])
+        self.assertEqual(
+            snapshot[124]["observations"][0]["symbols_to_next_sof"],
+            len(long_unknown))
+
+    def test_reserved_only_observations_are_bounded(self):
+        standard, _, _, _ = get_test_plframe(False)
+        unknown = make_plheader(standard[:26],
+                                0xe7f415a03ad4446c) + (0j, ) * 450
+        plsync, sink, snapshot = self._observe(unknown * 20)
+        self.assertFalse(plsync.get_locked())
+        self.assertEqual(len(sink.data()), 0)
+        self.assertEqual(snapshot[119]["detected_count"], 20)
+        self.assertEqual(len(snapshot[119]["observations"]), 16)
 
     def _run_flowgraph(self,
                        nframes,
@@ -477,25 +544,34 @@ class qa_plsync_cc(gr_unittest.TestCase):
         tags = self._run_flowgraph(len(sequence),
                                    source_coordinates=True,
                                    pilot_sequence=sequence)
-        ranges = [tag for tag in tags
-                  if pmt.eq(tag.key, pmt.intern("PLFRAME_SOURCE_RANGE"))]
-        xfecframes = [tag for tag in tags
-                      if pmt.eq(tag.key, pmt.intern("XFECFRAME"))]
+        ranges = [
+            tag for tag in tags
+            if pmt.eq(tag.key, pmt.intern("PLFRAME_SOURCE_RANGE"))
+        ]
+        xfecframes = [
+            tag for tag in tags if pmt.eq(tag.key, pmt.intern("XFECFRAME"))
+        ]
         self.assertEqual(len(ranges), len(sequence))
         self.assertEqual(len(xfecframes), len(sequence))
         start = 1000.25
-        for index, (tag, xfecframe, pilots) in enumerate(
-                zip(ranges, xfecframes, sequence)):
+        for index, (tag, xfecframe,
+                    pilots) in enumerate(zip(ranges, xfecframes, sequence)):
             end = start + 2.0 * len(get_test_plframe(pilots)[0])
             self.assertEqual(tag.offset, index * self.xfecframe_len)
             self.assertEqual(xfecframe.offset, tag.offset)
-            self.assertEqual(pmt.to_long(pmt.car(xfecframe.value)), self.modcod)
+            self.assertEqual(pmt.to_long(pmt.car(xfecframe.value)),
+                             self.modcod)
             self.assertTrue(pmt.to_bool(pmt.cdr(xfecframe.value)))
-            self.assertEqual(pmt.to_double(pmt.dict_ref(
-                tag.value, pmt.intern("start"), pmt.PMT_NIL)), start)
-            self.assertEqual(pmt.to_double(pmt.dict_ref(
-                tag.value, pmt.intern("end"), pmt.PMT_NIL)), end)
-            pilot_value = pmt.dict_ref(tag.value, pmt.intern("pilots"), pmt.PMT_NIL)
+            self.assertEqual(
+                pmt.to_double(
+                    pmt.dict_ref(tag.value, pmt.intern("start"), pmt.PMT_NIL)),
+                start)
+            self.assertEqual(
+                pmt.to_double(
+                    pmt.dict_ref(tag.value, pmt.intern("end"), pmt.PMT_NIL)),
+                end)
+            pilot_value = pmt.dict_ref(tag.value, pmt.intern("pilots"),
+                                       pmt.PMT_NIL)
             self.assertTrue(pmt.is_bool(pilot_value))
             self.assertEqual(pmt.to_bool(pilot_value), pilots)
             start = end

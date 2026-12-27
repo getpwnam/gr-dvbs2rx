@@ -131,10 +131,10 @@ private:
     uint8_t d_unlock_thresh; /**< Number of frame detection failures before unlocking */
 
     /* State */
-    uint32_t d_sym_cnt;         /**< Symbol count since the last SOF */
+    uint64_t d_sym_cnt;         /**< Symbol count since the last SOF */
     gr_complex d_last_in;       /**< Last input complex symbol */
     float d_timing_metric;      /**< Most recent timing metric */
-    uint32_t d_sof_interval;    /**< Interval between the last two SOFs */
+    uint64_t d_sof_interval;    /**< Interval between the last two SOFs */
     frame_sync_state_t d_state; /**< Frame timing recovery state */
     uint32_t d_frame_len;       /**< Current PLFRAME length */
     uint8_t d_unlock_cnt;       /**< Count of consecutive frame detection failures */
@@ -216,9 +216,13 @@ public:
      * observed. If a timing metric peak is indeed observed at the next expected
      * SOF index, the synchronizer achieves frame lock.
      *
-     * \param len (uint32_t) Current PLFRAME length.
+     * \param len (uint32_t) Current PLFRAME length, or zero to search without a
+     *                       predicted boundary.
      */
     void set_frame_len(uint32_t len);
+
+    // Call after step() returns true to distinguish detected from inferred SOFs.
+    bool sof_detected() const { return d_unlock_cnt == 0; }
 
     /**
      * \brief Check whether frame lock has been achieved
@@ -239,14 +243,14 @@ public:
      */
     uint32_t get_sym_count() const
     {
-        return std::min(d_sym_cnt, (uint32_t)MAX_PLFRAME_PAYLOAD);
+        return std::min<uint64_t>(d_sym_cnt, MAX_PLFRAME_PAYLOAD);
     }
 
     /**
      * \brief Get the interval between the last two detected SOFs.
-     * \return (uint32_t) Interval in symbol periods.
+     * \return (uint64_t) Interval in symbol periods.
      */
-    uint32_t get_sof_interval() const { return d_sof_interval; }
+    uint64_t get_sof_interval() const { return d_sof_interval; }
 
     /**
      * \brief Get the PLHEADER buffered internally.

@@ -19,6 +19,7 @@
 #include <volk/volk_alloc.hh>
 #include <array>
 #include <deque>
+#include <mutex>
 #include <queue>
 
 namespace gr {
@@ -119,6 +120,21 @@ private:
     double d_pilot_magnitude_sum; /**< Sum of pilot symbol magnitudes */
     std::deque<double> d_source_coord_history; /**< Coordinates ending at PLHEADER tail */
 
+    struct unknown_pls_observation {
+        uint64_t symbol_offset;
+        float correlation;
+        double source_sof;
+        uint64_t symbols_to_next_sof = 0;
+    };
+    struct unknown_pls_stats {
+        uint64_t detected_count = 0;
+        uint64_t inferred_count = 0;
+        std::vector<unknown_pls_observation> observations;
+    };
+    std::mutex d_unknown_pls_mutex;
+    std::array<unknown_pls_stats, n_plsc_codewords - pls_info_t::first_unknown_plsc>
+        d_unknown_pls;
+
     /* Frame metadata from the current PLFRAME (whose payload may be under processing if
      * locked) and from the next PLFRAME (the PLHEADER ahead, processed in advance). */
     plframe_info_t d_curr_frame_info; /**< PLFRAME under processing */
@@ -148,6 +164,8 @@ private:
      * @param ninput_items (int) Number of samples available on the input buffer.
      */
     void handle_tags(int ninput_items);
+
+    void record_unknown_pls(bool detected);
 
     /**
      * @brief Send new frequency correction to the upstream rotator.
@@ -307,6 +325,7 @@ public:
     uint64_t get_frame_count() { return d_frame_cnt; }
     uint64_t get_rejected_count() { return d_rejected_cnt; }
     uint64_t get_dummy_count() { return d_dummy_cnt; }
+    pmt::pmt_t get_unknown_pls() override;
     float get_pilot_coherence()
     {
         return d_pilot_magnitude_sum > 0 ? d_pilot_coherent_sum / d_pilot_magnitude_sum

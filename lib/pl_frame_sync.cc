@@ -76,7 +76,7 @@ bool frame_sync::step(const gr_complex& in)
      * processed, and since d_sym_cnt starts at 1 after a timing metric peak,
      * this is equivalent to buffering the payload between consecutive SOFs. */
     const bool locked_or_almost = is_locked_or_almost();
-    if (locked_or_almost && (d_sym_cnt <= MAX_PLFRAME_PAYLOAD)) {
+    if (locked_or_almost && d_frame_len != 0 && d_sym_cnt <= MAX_PLFRAME_PAYLOAD) {
         d_payload_buf[d_sym_cnt - 1] = in;
     }
 
@@ -124,7 +124,8 @@ bool frame_sync::step(const gr_complex& in)
      * are expected to peak. If a PLFRAME has been found already (i.e., we are
      * locked or almost locked), proceed only if this is the expected timing for
      * the next PLFRAME timing peak. */
-    if (locked && (d_sym_cnt < d_frame_len))
+    if ((locked && d_sym_cnt < d_frame_len) ||
+        (locked_or_almost && d_frame_len == 0 && d_sym_cnt < PLHEADER_LEN))
         return false;
 
     /* SOF correlation */
@@ -259,6 +260,10 @@ void frame_sync::set_frame_len(uint32_t len)
 {
     if (len > MAX_PLFRAME_LEN)
         throw std::runtime_error("Invalid PLFRAME length");
+    if (len == 0 && is_locked_or_almost()) {
+        d_state = frame_sync_state_t::found;
+        d_unlock_cnt = 0;
+    }
     d_frame_len = len;
 }
 

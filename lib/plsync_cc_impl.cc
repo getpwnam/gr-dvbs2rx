@@ -144,7 +144,7 @@ plsync_cc_impl::plsync_cc_impl(int gold_code,
     // If a single PLS is expected in the end (CCM/SIS mode with pilot configuration
     // known), then cache the constant PLS info and simply disable the PLSC decoder. It
     // would return the same PLS for every frame anyway.
-    if (expected_plsc.size() == 1) {
+    if (expected_plsc.size() == 1 && pls_info_t(expected_plsc[0]).has_known_geometry()) {
         d_plsc_decoder_enabled = false;
         d_ccm_sis_pls = pls_info_t(expected_plsc[0]);
     }
@@ -186,7 +186,10 @@ plsync_cc_impl::~plsync_cc_impl()
 
 void plsync_cc_impl::forecast(int noutput_items, gr_vector_int& ninput_items_required)
 {
-    if (d_locked) {
+    if (d_payload_state != payload_state_t::searching && !d_locked) {
+        // A known payload can still be pending when the next header has unknown geometry.
+        ninput_items_required[0] = 0;
+    } else if (d_locked) {
         // The work function can process multiple PLFRAMEs in one call. Hence, the number
         // of required input symbols depends on the output space available for the current
         // and future frames. Let's start by the requirement for the current frame.
@@ -230,6 +233,75 @@ void plsync_cc_impl::forecast(int noutput_items, gr_vector_int& ninput_items_req
     ninput_items_required[0] = std::min(ninput_items_required[0], noutput_items);
     if (ninput_items_required.size() > 1)
         ninput_items_required[1] = ninput_items_required[0];
+}
+
+pmt::pmt_t plsync_cc_impl::get_unknown_pls()
+{
+    const std::lock_guard<std::mutex> guard(d_unknown_pls_mutex);
+    auto snapshot = pmt::make_dict();
+    for (size_t i = 0; i < d_unknown_pls.size(); ++i) {
+        const auto& stats = d_unknown_pls[i];
+        if (stats.detected_count == 0 && stats.inferred_count == 0)
+            continue;
+        auto observations = pmt::make_vector(stats.observations.size(), pmt::PMT_NIL);
+        for (size_t j = 0; j < stats.observations.size(); ++j) {
+            const auto& observation = stats.observations[j];
+            auto entry = pmt::make_dict();
+            entry = pmt::dict_add(entry,
+                                  pmt::intern("symbol_offset"),
+                                  pmt::from_uint64(observation.symbol_offset));
+            entry = pmt::dict_add(entry,
+                                  pmt::intern("correlation"),
+                                  pmt::from_double(observation.correlation));
+            if (std::isfinite(observation.source_sof) && observation.source_sof >= 0)
+                entry = pmt::dict_add(entry,
+                                      pmt::intern("source_sof"),
+                                      pmt::from_double(observation.source_sof));
+            if (observation.symbols_to_next_sof != 0)
+                entry = pmt::dict_add(entry,
+                                      pmt::intern("symbols_to_next_sof"),
+                                      pmt::from_uint64(observation.symbols_to_next_sof));
+            pmt::vector_set(observations, j, entry);
+        }
+        auto entry = pmt::make_dict();
+        entry = pmt::dict_add(
+            entry, pmt::intern("detected_count"), pmt::from_uint64(stats.detected_count));
+        entry = pmt::dict_add(
+            entry, pmt::intern("inferred_count"), pmt::from_uint64(stats.inferred_count));
+        entry = pmt::dict_add(entry, pmt::intern("observations"), observations);
+        snapshot = pmt::dict_add(
+            snapshot, pmt::from_long(i + pls_info_t::first_unknown_plsc), entry);
+    }
+    return snapshot;
+}
+
+void plsync_cc_impl::record_unknown_pls(bool detected)
+{
+    const auto& previous = d_curr_frame_info;
+    const auto& current = d_next_frame_info;
+    const std::lock_guard<std::mutex> guard(d_unknown_pls_mutex);
+    if (detected && !previous.pls.has_known_geometry()) {
+        auto& observations =
+            d_unknown_pls[previous.pls.plsc - pls_info_t::first_unknown_plsc]
+                .observations;
+        if (!observations.empty() &&
+            observations.back().symbol_offset == previous.abs_sof_idx)
+            observations.back().symbols_to_next_sof =
+                current.abs_sof_idx - previous.abs_sof_idx;
+    }
+    if (!current.pls.has_known_geometry()) {
+        auto& stats = d_unknown_pls[current.pls.plsc - pls_info_t::first_unknown_plsc];
+        if (detected) {
+            stats.detected_count++;
+            if (stats.observations.size() < 16)
+                stats.observations.push_back(
+                    { current.abs_sof_idx,
+                      d_freq_sync->plsc_correlation(current.pls.plsc),
+                      current.source_sof_available ? current.source_sof_idx : -1 });
+        } else {
+            stats.inferred_count++;
+        }
+    }
 }
 
 void plsync_cc_impl::handle_tags(int ninput_items)
@@ -645,7 +717,7 @@ void plsync_cc_impl::handle_plheader(uint64_t abs_sof_idx,
                                   frame_info.pls.n_mod >= 2 &&
                                   frame_info.pls.n_mod <= 5 && d_psk_payload_tracking;
     if (d_locked && !payload_tracking && !frame_info.coarse_corrected && new_coarse_est &&
-        !frame_info.pls.dummy_frame) {
+        frame_info.pls.has_known_geometry() && !frame_info.pls.dummy_frame) {
         control_rotator_freq(abs_sof_idx,
                              frame_info.pls.plframe_len,
                              frame_info.coarse_foffset,
@@ -761,7 +833,7 @@ int plsync_cc_impl::handle_payload(int noutput_items,
         frame_info.fine_est_available = new_fine_est;
 
         // If there is a new fine frequency offset estimate, update the external rotator
-        if (new_fine_est) {
+        if (new_fine_est && next_frame_info.pls.has_known_geometry()) {
             // Since we always process the payload in between two SOFs, we've already
             // processed SOF n+1 at this point. Hence, schedule the frequency update for
             // SOF n+2. For that, use the next_frame_info, which holds the absolute index
@@ -943,12 +1015,14 @@ int plsync_cc_impl::general_work(int noutput_items,
                 n_consumed++;
                 if (!is_sof)
                     continue;
+                const bool detected = d_frame_sync->sof_detected();
+                const bool confirmed_boundary = d_locked;
                 d_sof_cnt++;
 
                 // Convert the relative SOF detection index to an absolute index
                 // corresponding to the first SOF/PLHEADER symbol. Consider that
                 // the SOF detection happens at the last PLHEADER symbol.
-                const uint64_t abs_sof_idx = nitems_read(0) + i - 89;
+                const uint64_t abs_sof_idx = nitems_read(0) + i - (PLHEADER_LEN - 1);
                 GR_LOG_DEBUG_LEVEL(
                     2, "SOF count: {:d}; Index: {:d}", d_sof_cnt, abs_sof_idx);
 
@@ -977,6 +1051,7 @@ int plsync_cc_impl::general_work(int noutput_items,
                 d_curr_frame_info = d_next_frame_info;
 
                 if (!d_pls_enabled[d_curr_frame_info.pls.plsc] ||
+                    !d_curr_frame_info.pls.has_known_geometry() ||
                     d_curr_frame_info.pls.dummy_frame ||
                     abs_sof_idx !=
                         d_curr_frame_info.abs_sof_idx + d_curr_frame_info.pls.plframe_len)
@@ -997,20 +1072,21 @@ int plsync_cc_impl::general_work(int noutput_items,
                                 source_sof_available,
                                 d_frame_sync->get_plheader(),
                                 d_next_frame_info);
+                d_locked = d_frame_sync->is_locked();
+                if (!d_curr_frame_info.pls.has_known_geometry() ||
+                    !d_next_frame_info.pls.has_known_geometry())
+                    record_unknown_pls(detected);
 
                 // If this is the first SOF ever, keep going until the next. We take the
                 // PLFRAME payload as the sequence of symbols between two SOFs. Hence, we
                 // need at least two SOF detections.
-                static bool first_sof = true;
-                if (first_sof) {
-                    first_sof = false;
+                if (d_sof_cnt == 1)
                     continue;
-                }
 
                 // Before locking, it's hard to tell with some confidence that a valid
                 // PLFRAME lies between the preceding and the current SOF. Keep going
                 // until frame lock is achieved.
-                if (!d_locked)
+                if (!confirmed_boundary || !d_curr_frame_info.pls.has_known_geometry())
                     continue;
 
                 // Reject the frame if its PLS value is not enabled for processing. In CCM
@@ -1052,10 +1128,10 @@ int plsync_cc_impl::general_work(int noutput_items,
                         pmt::dict_add(range,
                                       pmt::intern("end"),
                                       pmt::from_double(d_next_frame_info.source_sof_idx));
-                    range = pmt::dict_add(
-                        range,
-                        pmt::intern("pilots"),
-                        pmt::from_bool(d_curr_frame_info.pls.has_pilots));
+                    range =
+                        pmt::dict_add(range,
+                                      pmt::intern("pilots"),
+                                      pmt::from_bool(d_curr_frame_info.pls.has_pilots));
                     add_item_tag(0,
                                  nitems_written(0) + n_produced,
                                  pmt::intern("PLFRAME_SOURCE_RANGE"),

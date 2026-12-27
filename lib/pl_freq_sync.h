@@ -204,6 +204,8 @@ public:
      */
     float estimate_plheader_phase(const gr_complex* in, uint8_t plsc);
 
+    float plsc_correlation(uint8_t plsc) const;
+
     /**
      * \brief Estimate the average phase of a pilot block.
      *

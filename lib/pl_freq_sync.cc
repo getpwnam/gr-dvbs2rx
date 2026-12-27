@@ -17,6 +17,7 @@
 #include <gnuradio/fft/fft.h>
 #include <gnuradio/math.h>
 #include <boost/format.hpp>
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
@@ -326,6 +327,20 @@ float freq_sync::estimate_plheader_phase(const gr_complex* in, uint8_t plsc)
 {
     return estimate_phase_data_aided(
         in, &plheader_conj[plsc * PLHEADER_LEN], PLHEADER_LEN);
+}
+
+float freq_sync::plsc_correlation(uint8_t plsc) const
+{
+    const auto* reference = plheader_conj.data() + plsc * PLHEADER_LEN;
+    double dot = 0;
+    double power = 0;
+    for (int i = SOF_LEN; i < PLHEADER_LEN; ++i) {
+        dot += (pp_plheader[i] * reference[i]).real();
+        power += std::norm(pp_plheader[i]);
+    }
+    return std::isfinite(power) && power > 0
+               ? std::clamp(dot / std::sqrt(PLSC_LEN * power), 0.0, 1.0)
+               : 0;
 }
 
 float freq_sync::estimate_pilot_phase(const gr_complex* in, int i_blk)
